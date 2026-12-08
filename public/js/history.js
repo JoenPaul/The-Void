@@ -30,6 +30,7 @@ function restoreHistoryProgress(profileId, entries) {
     });
     if (restored) write('void.playback.v1', progress);
 }
+const historyDateFormat = new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'});
 function renderWatchHistory() {
     const visible = !!activeProfile && page === 'Discover' && !query;
     $('#recently-watched').hidden = !visible;
@@ -39,15 +40,16 @@ function renderWatchHistory() {
     $('#recent-profile').textContent = 'For ' + activeProfile.name;
     $('#recent-status').textContent = historyErrors.get(id) || (historyLoading.has(id) ? 'Loading your recent titles…' : '');
     $('#retry-history').hidden = !historyErrors.has(id);
-    $('#recent-content').innerHTML = entries.length ? `<div class="recent-grid">${entries.map(entry => {
+    const markup = entries.length ? `<div class="recent-grid">${entries.map(entry => {
         const date = new Date(entry.watched_at);
-        const when = Number.isNaN(date.getTime()) ? '' : new Intl.DateTimeFormat(undefined,{month:'short',day:'numeric'}).format(date);
+        const when = Number.isNaN(date.getTime()) ? '' : historyDateFormat.format(date);
         const episodeBadge = entry.type === 'Series' ? `S${String(entry.season).padStart(2,'0')} · E${String(entry.episode).padStart(2,'0')}` : 'MOVIE';
         const episode = entry.type === 'Series' ? `${episodeBadge} · ` : '';
         const status = entry.finished ? 'Watched' : Math.floor(entry.position / 60) > 0 ? `${Math.floor(entry.position / 60)} min watched` : 'Just started';
         const percent = Math.max(0,Math.min(100,entry.finished ? 100 : (entry.position / entry.duration) * 100));
         return card(entry).replace('class="movie-card"','class="movie-card recent-card"').replace('</button>',`<span class="recent-top-row"><span class="recent-ep-badge">${escapeHtml(episodeBadge)}</span><span class="recent-time-pill">${escapeHtml(status)}</span></span><p class="recent-caption">${escapeHtml(episode + status)}<span>${escapeHtml(when)}</span></p><span class="recent-progress" aria-hidden="true"><span style="width:${percent}%"></span></span></button>`);
     }).join('')}</div>` : !historyLoading.has(id) && !historyErrors.has(id) ? '<p class="history-empty">Your next movie night starts here. Titles appear after you begin watching.</p>' : '';
+    if (!replaceChangedMarkup($('#recent-content'), markup)) return;
     $('#recent-content').querySelectorAll('[data-movie]').forEach(button => button.addEventListener('click', () => openPlayer(button.dataset.movie)));
     bindSaveButtons($('#recent-content'));
     handleImageErrors($('#recent-content'));

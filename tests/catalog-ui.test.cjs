@@ -947,6 +947,10 @@ test('an invited guest follows the host without prompting or changing solo progr
     assert.match(partyFrame, /[&;]t=0(?:[&\"])/);
     assert.doesNotMatch(partyFrame, /t=310/);
 
+    party = {...party, position:12};
+    await app.run('pollWatchParty(true)');
+    assert.equal(app.element('#player-frame').innerHTML, partyFrame, 'manual sync must preserve the embed while it is buffering its first frame');
+
     const commands = [];
     const iframe = app.element('#cinesrc-player');
     iframe.contentWindow.postMessage = (message, origin) => commands.push([message.command, Array.from(message.args), origin]);

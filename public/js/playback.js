@@ -217,10 +217,9 @@ function mountPlayer(progress) {
     playbackPlaying = false;
     playerReady = false;
     lastHistoryWrite = 0;
-    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture" allowfullscreen referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
-    $('#player-status').textContent = activeParty && !activeParty.is_host
-        ? `Following ${activeParty.host_name}’s watch party.`
-        : 'Press play in the player. If a source fails, try another server inside the player.';
+    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
+    if (isGuest) $('#player-status').textContent = `Following ${activeParty.host_name}’s watch party.`;
+    else $('#player-status').innerHTML = '<span class="playback-instruction">Press play in the player. If a source fails, try another server inside the player.</span>';
     renderPartyBar();
 }
 function handlePlayerMessage(event) {
@@ -320,20 +319,23 @@ function renderPartyRoster() {
     if (invitedPartyCode !== activeParty.code) {
         invitedPartyCode = activeParty.code;
         invitedProfileIds = new Set();
+        $('#toggle-room-controls').setAttribute('aria-expanded', 'false');
+        $('#toggle-participants').setAttribute('aria-expanded', 'false');
     }
     const members = Array.isArray(activeParty.members) && activeParty.members.length
         ? activeParty.members
         : [{id: activeProfile?.id || 'me', name: activeProfile?.name || 'You', avatar: activeProfile?.avatar || 'violet'}];
     const countEl = $('#party-drawer-count');
     if (countEl) countEl.textContent = String(members.length);
+    $('#mobile-party-count').textContent = String(members.length);
     const roster = $('#party-roster');
     if (roster) {
-        roster.innerHTML = members.map(member => {
+        replaceChangedMarkup(roster, members.map(member => {
             const isHostMember = member.id === activeParty.host_profile_id || (activeParty.is_host && member.id === activeProfile?.id);
             const isYou = member.id === activeProfile?.id;
             const roleLabel = isHostMember ? 'Host · Controlling playback' : 'Synced · Following host';
             return `<li class="party-roster-item"><span class="party-roster-avatar avatar-${avatarClass(member)}">${escapeHtml(avatarFor(member))}</span><div class="party-roster-meta"><strong>${escapeHtml(member.name)}${isYou ? ' (You)' : ''}</strong><span>${roleLabel}</span></div><span class="party-roster-dot${isHostMember ? ' is-host' : ''}" aria-hidden="true"></span></li>`;
-        }).join('');
+        }).join(''));
     }
     const quickWrap = $('#party-quick-invite');
     const quickChips = $('#party-quick-chips');
@@ -342,12 +344,12 @@ function renderPartyRoster() {
         quickWrap.hidden = !activeParty.is_host || !otherProfiles.length;
         if (!quickWrap.hidden) {
             const memberIds = new Set(members.map(member => member.id));
-            quickChips.innerHTML = otherProfiles.map(profile => {
+            replaceChangedMarkup(quickChips, otherProfiles.map(profile => {
                 const joined = memberIds.has(profile.id);
                 const sent = invitedProfileIds.has(profile.id);
                 const label = joined ? `${profile.name} · In room` : sent ? `${profile.name} · Sent` : `＋ ${profile.name}`;
                 return `<button type="button" class="party-quick-chip${sent || joined ? ' is-invited' : ''}" data-quick-invite="${escapeHtml(profile.id)}" ${joined ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
-            }).join('');
+            }).join(''));
         }
     }
 }
@@ -359,15 +361,19 @@ function renderLivePartiesStrip() {
     const show = Boolean(activeProfile && page === 'Discover' && !query);
     strip.hidden = !show;
     if (!show) return;
+    let markup;
     if (visibleInvitations.length) {
-        cards.innerHTML = visibleInvitations.map(invitation => `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(invitation.title)}</strong><span>Hosted by ${escapeHtml(invitation.host_name)} · Room #${escapeHtml(invitation.code)}</span></div><button type="button" class="primary" data-live-join="${escapeHtml(invitation.code)}">Join #${escapeHtml(invitation.code.slice(0, 6))}</button></article>`).join('');
+        markup = visibleInvitations.map(invitation => `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(invitation.title)}</strong><span>Hosted by ${escapeHtml(invitation.host_name)} · Room #${escapeHtml(invitation.code)}</span></div><button type="button" class="primary" data-live-join="${escapeHtml(invitation.code)}">Join #${escapeHtml(invitation.code.slice(0, 6))}</button></article>`).join('');
     } else if (activeParty) {
-        cards.innerHTML = `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(activeParty.title?.title || 'Active Watch Party')}</strong><span>Room #${escapeHtml(activeParty.code)} · ${activeParty.is_host ? 'You are hosting' : 'Hosted by ' + escapeHtml(activeParty.host_name)}</span></div><button type="button" class="primary" data-live-return="1">Return to Room</button></article>`;
+        markup = `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(activeParty.title?.title || 'Active Watch Party')}</strong><span>Room #${escapeHtml(activeParty.code)} · ${activeParty.is_host ? 'You are hosting' : 'Hosted by ' + escapeHtml(activeParty.host_name)}</span></div><button type="button" class="primary" data-live-return="1">Return to Room</button></article>`;
     } else {
-        cards.innerHTML = `<article class="live-party-card"><div class="live-party-info"><strong>Start a Synchronized Watch Party</strong><span>Open any movie or series and click “＋ Watch party” to invite profiles</span></div></article>`;
+        markup = `<article class="live-party-card"><div class="live-party-info"><strong>Start a Synchronized Watch Party</strong><span>Open any movie or series and click “＋ Watch party” to invite profiles</span></div></article>`;
     }
+    replaceChangedMarkup(cards, markup);
 }
 function renderPartyBar() {
+    $('#mobile-party-start').hidden = Boolean(activeParty);
+    $('#mobile-party-start').disabled = partyBusy;
     const locked = Boolean(activeParty && !activeParty.is_host);
     $('#player-season').disabled = locked;
     renderPartyInvitations();
@@ -386,6 +392,7 @@ function renderPartyBar() {
         return;
     }
     const isHost = Boolean(activeParty.is_host);
+    $('#mobile-party-role').textContent = isHost ? 'Host' : 'Guest';
     const members = Array.isArray(activeParty.members) ? activeParty.members : [];
     $('#party-start').hidden = true;
     $('#party-bar').hidden = false;
@@ -623,7 +630,7 @@ async function applyPartyToPlayer(party, forceSync = false) {
     const targetProgress = guestPartyProgress(party);
     const titleChanged = !playbackTitle || playbackTitle.id !== party.title_key || !playbackData;
     const episodeChanged = party.title.type === 'Series' && (playbackSeason !== party.season || playbackEpisode !== party.episode);
-    const needsMount = party.is_host || playerPartyCode !== party.code || (forceSync && !playerReady);
+    const needsMount = party.is_host || playerPartyCode !== party.code;
     if (!titleChanged && !episodeChanged && !needsMount) {
         syncGuestPlayback(forceSync);
         return;
@@ -767,6 +774,16 @@ $('#player-season').addEventListener('change', () => {
 $('#retry-episodes').addEventListener('click', () => activeParty && !activeParty.is_host ? pollWatchParty(true) : loadSeasonEpisodes());
 $('#retry-player').addEventListener('click', () => activeParty && !activeParty.is_host ? pollWatchParty(true) : openPlayer(playbackTitle.id));
 $('#party-start').addEventListener('click', startWatchParty);
+$('#mobile-party-start').addEventListener('click', startWatchParty);
+$('#mobile-fullscreen').hidden = !document.fullscreenEnabled;
+$('#mobile-fullscreen').addEventListener('click', async () => {
+    try { await $('#player-frame').requestFullscreen(); }
+    catch { notify('Use the fullscreen control inside the player.'); }
+});
+for (const selector of ['#toggle-room-controls', '#toggle-participants']) {
+    const button = $(selector);
+    button.addEventListener('click', () => button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true')));
+}
 $('#party-invite').addEventListener('click', togglePartyInviteForm);
 $('#party-invite-form').addEventListener('submit', sendPartyInvitation);
 $('#party-notification-toggle').addEventListener('pointerenter', event => {

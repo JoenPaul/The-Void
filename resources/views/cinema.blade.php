@@ -10,7 +10,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap">
     <link rel="preconnect" href="https://image.tmdb.org" crossorigin>
-    <link rel="dns-prefetch" href="https://cinesrc.st">
+    <link id="player-connection" rel="dns-prefetch" href="https://cinesrc.st">
     <link rel="stylesheet" href="{{ asset('css/cinema.css') }}?v={{ @filemtime(public_path('css/cinema.css')) }}">
     <script src="{{ asset('js/cinema.js') }}?v={{ @filemtime(public_path('js/cinema.js')) }}" defer></script>
     <script src="{{ asset('js/profile-security.js') }}?v={{ @filemtime(public_path('js/profile-security.js')) }}" defer></script>
@@ -99,6 +99,7 @@
                 <h2 id="profiles-title">Who’s watching?</h2>
                 <p id="profile-subtitle">Select your profile to resume watching or join an active Watch Party.</p>
             </div>
+            <input id="profile-search" type="search" placeholder="Search profiles" aria-label="Search profiles" hidden>
             <div class="profile-cards-stage">
                 <div id="profile-cards" aria-busy="true"></div>
                 <button id="open-add-profile" class="profile-card profile-card-add" type="button" disabled>
@@ -108,6 +109,11 @@
                 </button>
             </div>
             <div class="profile-tools"><button id="retry-profiles" class="secondary" hidden>Try again</button></div>
+            <p id="profile-search-empty" role="status" hidden>No matching profiles.</p>
+            <div class="profile-mobile-actions">
+                <button id="mobile-add-profile" class="primary" type="button" disabled>＋ Add profile</button>
+                <button id="toggle-profile-search" class="secondary" type="button" aria-controls="profile-search" aria-expanded="false">Search</button>
+            </div>
             <p id="profile-error" role="status"></p>
             <small>Your profile, protected by your PIN.</small>
             <button id="superadmin-open" class="admin-launch" aria-label="Superadmin login" title="Superadmin login"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M12 3 4 6v6c0 5 8 9 8 9s8-4 8-9V6Z"/><path d="m8 12 3 3 5-6"/></svg></button>
@@ -163,13 +169,14 @@
             </div>
         </div>
         <section id="party-bar" class="party-bar" aria-label="Watch party controls" hidden>
-            <div class="party-meta">
+            <button id="toggle-room-controls" class="mobile-disclosure secondary" type="button" aria-expanded="false" aria-controls="party-meta party-actions party-invite-form">Room controls <span id="mobile-party-role"></span></button>
+            <div id="party-meta" class="party-meta">
                 <span id="party-role-badge" class="party-badge">HOST</span>
                 <span id="party-room-code" class="party-room-pill" hidden></span>
                 <p id="party-summary" role="status"></p>
                 <span id="party-members" class="party-members"></span>
             </div>
-            <div class="party-actions">
+            <div id="party-actions" class="party-actions">
                 <button id="party-invite" class="secondary" type="button" aria-label="Invite profile" aria-expanded="false" aria-controls="party-invite-form" title="Invite profile" hidden>
                     <svg class="party-action-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="7" r="3"/><path d="M3 20v-2a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v2m4-12v6m-3-3h6"/></svg><span class="party-action-label">Invite profile</span>
                 </button>
@@ -194,6 +201,11 @@
             <div class="player-stage">
                 <p id="player-status" role="status"></p>
                 <div id="player-frame"></div>
+                <div class="mobile-player-actions">
+                    <button id="mobile-fullscreen" type="button" class="secondary">Fullscreen</button>
+                    <button id="mobile-party-start" type="button" class="secondary">＋ Watch party</button>
+                </div>
+                <details class="mobile-player-help"><summary>Playback help</summary>Press play inside the player. If a source stalls, try another server in the player menu.</details>
                 <section id="episode-controls" aria-label="Series episodes" hidden>
                     <div class="episode-heading">
                         <div id="season-pills" class="season-pills" role="tablist" aria-label="Seasons"></div>
@@ -208,6 +220,7 @@
                 <button id="retry-player" class="secondary" hidden>Try again</button>
             </div>
             <aside id="party-drawer" class="party-drawer" aria-label="Watch party participants" hidden>
+                <button id="toggle-participants" class="mobile-disclosure secondary" type="button" aria-expanded="false" aria-controls="party-roster party-quick-invite">Participants <span id="mobile-party-count"></span></button>
                 <div class="party-drawer-head">
                     <h3>Participants</h3>
                     <span id="party-drawer-count" class="party-drawer-count">1</span>

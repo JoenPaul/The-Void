@@ -207,6 +207,19 @@ async function selectProfile(id) {
     $('#profile-confirmation').showModal();
     $('#entry-pin').focus();
 }
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+let browseEntrance;
+function animateBrowseEntrance(signingIn = false) {
+    browseEntrance?.cancel();
+    if (reducedMotion.matches) return;
+    browseEntrance = $('#browse').animate?.([
+        {opacity:signingIn ? 0 : .7, transform:`translateY(${signingIn ? 8 : 4}px)`},
+        {opacity:1, transform:'none'},
+    ], {duration:signingIn ? 260 : 170, easing:'cubic-bezier(.2,.7,.2,1)'});
+}
+reducedMotion.addEventListener('change', () => {
+    if (reducedMotion.matches) browseEntrance?.cancel();
+});
 async function enterProfile(id) {
     const profile = profiles.find(item => item.id === id);
     if (!profile || !profilesReady || profileBusy) return false;
@@ -220,6 +233,7 @@ async function enterProfile(id) {
         $('#profile-error').textContent = '';
         updateProfile();
         render();
+        animateBrowseEntrance(true);
         if (typeof startPartyInvitationPolling === 'function') startPartyInvitationPolling();
         if (typeof enterPendingWatchParty === 'function') enterPendingWatchParty();
         return true;
@@ -323,7 +337,10 @@ function resetProfileForm() {
 }
 
 function renderProfiles() {
-    $('#profile-cards').innerHTML = profiles.map(profile => {
+    const filter = $('#profile-search').value.trim().toLocaleLowerCase();
+    const matches = profiles.filter(profile => profile.name.toLocaleLowerCase().includes(filter));
+    $('#profile-search-empty').hidden = !filter || matches.length > 0;
+    $('#profile-cards').innerHTML = matches.map(profile => {
         const selected = profileTransition?.action === 'enter' && profileTransition?.id === profile.id;
         const status = selected ? '● Selected · Enter PIN' : '🔒 PIN Protected';
         return `<button class="profile-card${selected ? ' is-selected' : ''}" data-profile="${escapeHtml(profile.id)}" ${!profilesReady || profileBusy ? 'disabled' : ''}><span class="avatar avatar-${avatarClass(profile)}">${escapeHtml(avatarFor(profile))}</span><strong class="profile-card-name">${escapeHtml(profile.name)}</strong><span class="profile-card-status">${status}</span></button>`;
@@ -332,6 +349,7 @@ function renderProfiles() {
     $('#profile-cards').setAttribute('aria-busy',String(profileBusy));
     $('#save-profile').disabled = !profilesReady || profileBusy;
     $('#open-add-profile').disabled = !profilesReady || profileBusy;
+    $('#mobile-add-profile').disabled = !profilesReady || profileBusy;
     $('#cancel-edit').disabled = profileBusy;
     $('#profiles-title').textContent = 'Who’s watching?';
     $('#profile-subtitle').textContent = 'Select your profile to resume watching or join an active Watch Party.';
@@ -477,6 +495,7 @@ async function openGenreGallery(type, label, collection = 'popular') {
     query = '';
     $('#search').value = '';
     document.querySelectorAll('[data-page]').forEach(button => button.classList.toggle('active',button.dataset.page === page));
+    animateBrowseEntrance();
     await loadCatalog(false,true);
     if (page === type && genre === label && !query) {
         $('#browse').scrollIntoView({block:'start',behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth'});
@@ -548,6 +567,13 @@ function handleImageErrors(container) {
         image.outerHTML = '<span class="poster-placeholder" role="img" aria-label="Poster unavailable">V<span>THE VOID</span></span>';
     }, {once:true}));
 }
+const renderedMarkup = new WeakMap();
+function replaceChangedMarkup(container, markup) {
+    if (renderedMarkup.get(container) === markup) return false;
+    container.innerHTML = markup;
+    renderedMarkup.set(container, markup);
+    return true;
+}
 function render() {
     if (typeof renderWatchHistory === 'function') renderWatchHistory();
     if (typeof renderLivePartiesStrip === 'function') renderLivePartiesStrip();
@@ -567,19 +593,24 @@ function render() {
     $('.catalog-status').hidden = page === 'Discover' && genre === 'All' && !query && !requestFailed && !unavailableSources.length;
     $('#section-title').textContent = query ? `Results for “${query}”` : page === 'My list' ? 'Your next movie night.' : page === 'Discover' ? 'Find your kind of story.' : `Explore ${page.toLowerCase()}.`;
     const rowPositions = [...$('#catalog').querySelectorAll('.genre-posters')].map(track => track.scrollLeft);
-    $('#catalog').innerHTML = page !== 'My list' && genre === 'All' && !query && discoverRows ? renderDiscoverRows() : filtered.length
+    const markup = page !== 'My list' && genre === 'All' && !query && discoverRows ? renderDiscoverRows() : filtered.length
         ? (page !== 'My list' && !query
             ? catalogCollection === 'recent' ? row(page === 'Movies' ? 'New movie releases' : 'New series releases',filtered) : genreRows(filtered)
             : row(page === 'My list' ? 'Saved for later' : 'The collection',filtered))
         : `<div class="empty">${page === 'My list' && watchlistLoads.has(activeProfile?.id) ? 'Loading your saved titles…' : loading ? 'Finding your next story…' : page === 'My list' ? watchlistErrors.has(activeProfile?.id) ? 'Your saved list couldn’t sync. Please try again.' : 'No saved titles match. Explore the collection or clear your filters.' : hasMore ? 'No matches on this page. Explore more titles below or try another filter.' : requestFailed || unavailableSources.length ? 'Search is incomplete because the catalog could not be reached. Please try again.' : 'No titles match. Try another search or genre.'}</div>`;
+    const catalogElement = $('#catalog');
+    if (replaceChangedMarkup(catalogElement, markup)) {
+        catalogElement.querySelectorAll('[data-movie]').forEach(button => button.addEventListener('click', () => showDetails(button.dataset.movie)));
+        bindSaveButtons(catalogElement);
+        catalogElement.querySelectorAll('[data-explore-genre]').forEach(button => button.addEventListener('click', () => openGenreGallery(button.dataset.exploreType,button.dataset.exploreGenre,button.dataset.exploreCollection)));
+        catalogElement.querySelectorAll('.genre-posters').forEach((track,index) => { track.scrollLeft = rowPositions[index] || 0; });
+        initializeRowArrows();
+        handleImageErrors(catalogElement);
+    } else {
+        updateSaveButtons();
+    }
     observeCatalogRows();
     $('#catalog').setAttribute('aria-busy', String(loading && !catalog.length));
-    $('#catalog').querySelectorAll('[data-movie]').forEach(button => button.addEventListener('click', () => showDetails(button.dataset.movie)));
-    bindSaveButtons($('#catalog'));
-    $('#catalog').querySelectorAll('[data-explore-genre]').forEach(button => button.addEventListener('click', () => openGenreGallery(button.dataset.exploreType,button.dataset.exploreGenre,button.dataset.exploreCollection)));
-    $('#catalog').querySelectorAll('.genre-posters').forEach((track,index) => { track.scrollLeft = rowPositions[index] || 0; });
-    initializeRowArrows();
-    handleImageErrors($('#catalog'));
     $('#load-more').hidden = page === 'My list' || !hasMore;
     $('#load-more').disabled = loading;
     $('#load-more').textContent = loading ? 'Loading…' : 'Explore more titles ↓';
@@ -662,6 +693,8 @@ function sourceCredit(movie) {
 function showDetails(id) {
     currentMovie = titleIndex.get(id);
     if (!currentMovie) return;
+    const playerConnection = $('#player-connection');
+    if (playerConnection) playerConnection.rel = 'preconnect';
     const movie = currentMovie;
     const backdrop = typeof movie.backdrop === 'string' && /^https:\/\/image\.tmdb\.org\//.test(movie.backdrop) ? movie.backdrop : null;
     $('#detail-content').innerHTML = `<div class="detail-band">${backdrop ? `<img src="${escapeHtml(backdrop)}" alt="">` : poster(movie)}</div><div class="detail-layout"><div class="detail-poster">${poster(movie)}</div><div class="detail-info"><h2 id="detail-title">${escapeHtml(movie.title)}</h2><div class="metadata">${movie.rating && movie.rating !== '—' ? `<b>★ ${escapeHtml(movie.rating)}</b>` : ''}<span>${escapeHtml(movie.release_date || movie.year)}</span><span>${movie.type === 'Series' ? 'Series' : 'Movie'}</span></div><div class="detail-genres">${(movie.genres || [movie.genre]).map(genre => `<span>${escapeHtml(genre)}</span>`).join('')}</div><p class="detail-overview">${escapeHtml(movie.description)}</p><div class="detail-actions"><button class="primary" id="detail-watch">${cinemaIcon('play')} Watch now</button><button class="secondary" id="detail-party" type="button">＋ Watch party</button><button class="secondary" id="detail-save"></button></div></div></div><div class="detail-footer">${sourceCredit(movie)}<p class="playback-note">Playback provided by CineSrc — availability and ads are controlled by the provider.</p></div>`;
@@ -697,6 +730,23 @@ $('#open-add-profile').addEventListener('click', () => {
     resetProfileForm();
     $('#profile-editor').showModal();
     $('#new-name').focus();
+});
+$('#mobile-add-profile').addEventListener('click', () => $('#open-add-profile').click());
+function setProfileSearch(open) {
+    const input = $('#profile-search');
+    input.hidden = !open;
+    $('#toggle-profile-search').setAttribute('aria-expanded', String(open));
+    if (open) input.focus();
+    else {
+        input.value = '';
+        renderProfiles();
+    }
+}
+$('#toggle-profile-search').addEventListener('click', () => setProfileSearch($('#profile-search').hidden));
+$('#profile-search').addEventListener('input', renderProfiles);
+$('#profiles').addEventListener('close', () => setProfileSearch(false));
+window.matchMedia('(max-width: 700px)').addEventListener('change', event => {
+    if (!event.matches) setProfileSearch(false);
 });
 $('#profile-editor').addEventListener('cancel', event => { event.preventDefault(); if (!profileBusy) resetProfileForm(); });
 $('#cancel-edit').addEventListener('click', () => { if (!profileBusy) resetProfileForm(); });
@@ -737,9 +787,11 @@ document.querySelectorAll('[data-page]').forEach(button => button.addEventListen
         item.classList.toggle('active',item === button);
         item.setAttribute('aria-current',item === button ? 'page' : 'false');
     });
+    animateBrowseEntrance();
     loadCatalog();
 }));
 document.querySelectorAll('[data-genre]').forEach(button => button.addEventListener('click', () => {
+    if (genre !== button.dataset.genre) animateBrowseEntrance();
     genre = button.dataset.genre;
     catalogCollection = 'popular';
     document.querySelectorAll('[data-genre]').forEach(item => {
