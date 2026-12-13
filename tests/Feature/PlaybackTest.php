@@ -3,6 +3,7 @@
 namespace Tests\Feature;
 
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Schema;
@@ -18,6 +19,32 @@ class PlaybackTest extends TestCase
         config(['services.tmdb.token' => 'private-test-token']);
         Cache::flush();
         Http::preventStrayRequests();
+    }
+
+    public function test_intro_status_is_cached_per_episode_and_distinguishes_missing_from_no_intro(): void
+    {
+        $series = ['imdb_id' => 'tt4574334'];
+        Http::fake([
+            'api.themoviedb.org/3/tv/66732/external_ids' => Http::response($series),
+            'api.introdb.app/segments*' => Http::sequence()
+                ->push($series + ['season' => 1, 'episode' => 2, 'intro' => ['start_sec' => 274.5, 'end_sec' => 324]])
+                ->push($series + ['season' => 1, 'episode' => 3, 'intro' => null, 'no_intro' => false])
+                ->push($series + ['season' => 1, 'episode' => 4, 'intro' => null, 'no_intro' => true])
+                ->push($series + ['season' => 1, 'episode' => 2, 'intro' => null])
+                ->push([], 503),
+        ]);
+        $base = '/playback/tv/66732/season/1/episode/';
+        $this->getJson($base.'2/intro')->assertExactJson(['status' => 'timed']);
+        $this->getJson($base.'2/intro')->assertOk();
+        $this->getJson($base.'3/intro')->assertExactJson(['status' => 'missing']);
+        $this->getJson($base.'4/intro')->assertExactJson(['status' => 'none']);
+        $this->getJson($base.'5/intro')->assertStatus(503)->assertJsonPath('status', 'unknown');
+        $this->getJson($base.'5/intro')->assertStatus(503);
+        $this->getJson($base.'5001/intro')->assertNotFound();
+        Http::assertSentCount(6);
+        Http::assertSent(fn (Request $request): bool => str_starts_with($request->url(), 'https://api.introdb.app/segments?')
+            && ! $request->hasHeader('Authorization') && $request['imdb_id'] === 'tt4574334'
+            && (int) $request['season'] === 1 && (int) $request['episode'] === 2);
     }
 
     public function test_tmdb_movies_need_no_external_lookup_and_never_expose_credentials(): void

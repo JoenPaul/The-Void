@@ -12,6 +12,51 @@ use UnexpectedValueException;
 
 class PlaybackController extends Controller
 {
+    public function intro(string $series, string $season, string $episode): JsonResponse
+    {
+        abort_if((int) $season > 1000 || (int) $episode > 5000, 404);
+        $token = trim((string) config('services.tmdb.token'));
+        if ($token === '') {
+            return response()->json(['status' => 'unknown'], 503);
+        }
+
+        try {
+            $imdb = Cache::remember('playback.imdb.v1.'.$series, 86400, function () use ($series, $token): string {
+                $ids = $this->tmdb('tv/'.$series.'/external_ids', $token);
+                if (! array_key_exists('imdb_id', $ids)) {
+                    throw new UnexpectedValueException('Missing external IDs.');
+                }
+
+                return $ids['imdb_id'] ?? '';
+            });
+            if ($imdb === '' || $season === '0') {
+                return response()->json(['status' => 'missing']);
+            }
+            if (! preg_match('/^tt[0-9]+$/', $imdb)) {
+                throw new UnexpectedValueException('Invalid IMDb ID.');
+            }
+            $status = Cache::remember("playback.intro.v1.{$imdb}.{$season}.{$episode}", 3600, function () use ($imdb, $season, $episode): string {
+                $data = Http::acceptJson()->withOptions(['verify' => config('services.catalog.ca_bundle')])
+                    ->connectTimeout(2)->timeout(4)->get('https://api.introdb.app/segments', [
+                        'imdb_id' => $imdb, 'season' => $season, 'episode' => $episode,
+                    ])->throw()->json();
+                if (($data['imdb_id'] ?? null) !== $imdb || ($data['season'] ?? null) !== (int) $season
+                    || ($data['episode'] ?? null) !== (int) $episode || ! array_key_exists('intro', $data)) {
+                    throw new UnexpectedValueException('Invalid episode metadata.');
+                }
+                if (($data['no_intro'] ?? false) === true) {
+                    return 'none';
+                }
+
+                return $data['intro'] === null ? 'missing' : 'timed';
+            });
+
+            return response()->json(['status' => $status]);
+        } catch (ConnectionException|RequestException|UnexpectedValueException) {
+            return response()->json(['status' => 'unknown'], 503);
+        }
+    }
+
     public function episodes(string $series, string $season): JsonResponse
     {
         abort_if((int) $season > 1000, 404);
@@ -69,8 +114,7 @@ class PlaybackController extends Controller
                         throw new UnexpectedValueException('No saved movie metadata.');
                     }
                     $matches = $this->tmdb('search/movie', $token, ['query' => $movie['title'], 'year' => $movie['year'], 'include_adult' => 'false']);
-                    $matches = array_values(array_filter($matches['results'] ?? [], fn (array $item): bool =>
-                        mb_strtolower($item['title'] ?? '') === mb_strtolower($movie['title'])
+                    $matches = array_values(array_filter($matches['results'] ?? [], fn (array $item): bool => mb_strtolower($item['title'] ?? '') === mb_strtolower($movie['title'])
                         && substr($item['release_date'] ?? '', 0, 4) === (string) $movie['year'] && ! ($item['adult'] ?? false)));
                     if (count($matches) !== 1 || empty($matches[0]['id'])) {
                         throw new UnexpectedValueException('No unambiguous movie match.');
@@ -85,8 +129,7 @@ class PlaybackController extends Controller
                         throw new UnexpectedValueException('No saved series metadata.');
                     }
                     $match = $this->tmdb('search/tv', $token, ['query' => $saved['title'], 'include_adult' => 'false']);
-                    $matches = array_values(array_filter($match['results'] ?? [], fn (array $item): bool =>
-                        mb_strtolower($item['name'] ?? '') === mb_strtolower($saved['title'])
+                    $matches = array_values(array_filter($match['results'] ?? [], fn (array $item): bool => mb_strtolower($item['name'] ?? '') === mb_strtolower($saved['title'])
                         && substr($item['first_air_date'] ?? '', 0, 4) === (string) $saved['year'] && ! ($item['adult'] ?? false)));
                     if (count($matches) !== 1 || empty($matches[0]['id'])) {
                         throw new UnexpectedValueException('No unambiguous series match.');
@@ -117,7 +160,7 @@ class PlaybackController extends Controller
     }
 
     /**
-     * @param array<string, mixed> $parameters
+     * @param  array<string, mixed>  $parameters
      * @return array<string, mixed>
      */
     private function tmdb(string $path, string $token, array $parameters = []): array

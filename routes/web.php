@@ -37,6 +37,9 @@ Route::withoutMiddleware([
     Route::get('/playback/tv/{series}/season/{season}', [PlaybackController::class, 'episodes'])
         ->where('series', '[1-9][0-9]{0,9}')->where('season', '0|[1-9][0-9]{0,3}')
         ->middleware(['throttle:60,1,episodes:', CachePublicResponse::class.':1800,300']);
+    Route::get('/playback/tv/{series}/season/{season}/episode/{episode}/intro', [PlaybackController::class, 'intro'])
+        ->where('series', '[1-9][0-9]{0,9}')->where('season', '0|[1-9][0-9]{0,3}')->where('episode', '[1-9][0-9]{0,3}')
+        ->middleware('throttle:60,1,intros:');
 });
 
 Route::controller(ProfileController::class)->group(function () {

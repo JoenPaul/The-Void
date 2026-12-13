@@ -814,6 +814,7 @@ $('#search').addEventListener('input', event => {
     searchTimer = setTimeout(() => loadCatalog(), 250);
 });
 document.addEventListener('keydown', event => {
+    if ($('#server-insights').open && event.key === '/') return;
     if (event.key === '/' && !event.ctrlKey && !event.metaKey && !event.altKey) {
         const tag = document.activeElement?.tagName;
         if (['INPUT','TEXTAREA','SELECT'].includes(tag) || ['#profiles','#details','#player','#superadmin'].some(sel => $(sel)?.open)) return;
@@ -824,9 +825,25 @@ document.addEventListener('keydown', event => {
     if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey) return;
     const active = document.activeElement;
     if (active && ['INPUT','TEXTAREA','SELECT'].includes(active.tagName) && (event.key === 'ArrowLeft' || event.key === 'ArrowRight' || active.tagName === 'SELECT')) return;
-    const dialogIds = ['#pin-settings','#admin-reset','#admin-pin-settings','#user-settings','#profile-confirmation','#profile-editor','#superadmin','#player','#details','#profiles'];
+    const dialogIds = ['#server-insights','#pin-settings','#admin-reset','#admin-pin-settings','#user-settings','#profile-confirmation','#profile-editor','#superadmin','#player','#details','#profiles'];
     const openDialog = dialogIds.map(id => $(id)).find(dlg => dlg?.open);
     const scope = openDialog || document;
+    if (scope === $('#server-insights') && ['ArrowUp','ArrowDown'].includes(event.key)) {
+        const rankings = $('#source-rankings');
+        const down = event.key === 'ArrowDown';
+        const canScroll = down ? rankings.scrollTop + rankings.clientHeight < rankings.scrollHeight - 1 : rankings.scrollTop > 0;
+        if (canScroll && (active === rankings || active === $('#close-insights') && down || active === $('#reset-rankings') && !down)) {
+            event.preventDefault();
+            rankings.focus();
+            rankings.scrollBy({top:down ? 100 : -100});
+            return;
+        }
+        if (active === rankings) {
+            event.preventDefault();
+            $(down ? '#reset-rankings' : '#close-insights').focus();
+            return;
+        }
+    }
     const candidates = Array.from(scope.querySelectorAll?.('button:not([disabled]), a[href], input:not([disabled]), select:not([disabled])') || [])
         .filter(el => !el.hidden && !el.closest?.('[hidden]') && (typeof el.offsetParent === 'undefined' || el.offsetParent !== null || el.tagName === 'BUTTON'));
     if (!candidates.length) return;
@@ -836,7 +853,7 @@ document.addEventListener('keydown', event => {
         candidates[0].focus();
         return;
     }
-    const rowGroup = active?.closest?.('.profile-cards-stage, .browse-nav, .filters, .hero-buttons, .genre-posters, .recent-grid, .live-parties-layout, .season-pills, .party-actions, .party-quick-chips, .detail-actions, .archive-actions');
+    const rowGroup = active?.closest?.('.profile-cards-stage, .browse-nav, .filters, .hero-buttons, .genre-posters, .recent-grid, .live-parties-layout, .party-actions, .party-quick-chips, .detail-actions, .archive-actions');
     if (rowGroup && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
         const rowItems = candidates.filter(el => rowGroup.contains?.(el) && !el.classList?.contains?.('poster-save'));
         const rowIdx = rowItems.indexOf(active);

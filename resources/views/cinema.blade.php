@@ -6,6 +6,9 @@
     <meta name="theme-color" content="#09080d">
     <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>The Void — Find your next obsession</title>
+    <link rel="icon" href="{{ asset('favicon.ico') }}?v=1" sizes="16x16 32x32 48x48">
+    <link rel="icon" href="{{ asset('favicon.svg') }}?v=1" type="image/svg+xml" sizes="any">
+    <link rel="apple-touch-icon" href="{{ asset('apple-touch-icon.png') }}?v=1" sizes="180x180">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Space+Grotesk:wght@400;500;600;700&display=swap">
@@ -50,7 +53,7 @@
                     </form>
                 </section>
             </div>
-            <div class="profile-menu-wrap"><button id="switch-profile" class="profile-switch" aria-label="Profile menu" aria-expanded="false" aria-controls="profile-menu"><span id="profile-avatar">J</span><span id="profile-name">Profile</span><span>⌄</span></button><div id="profile-menu" hidden><button id="profile-settings">Settings</button><button id="profile-signout">Sign out</button></div></div>
+            <div class="profile-menu-wrap"><button id="switch-profile" class="profile-switch" aria-label="Profile menu" aria-expanded="false" aria-controls="profile-menu"><span id="profile-avatar">J</span><span id="profile-name">Profile</span><span>⌄</span></button><div id="profile-menu" hidden><button id="profile-insights" aria-haspopup="dialog">Server Insights</button><button id="profile-settings">Settings</button><button id="profile-signout">Sign out</button></div></div>
         </div>
     </header>
     <main id="browse">
@@ -199,8 +202,40 @@
         </section>
         <div class="player-workspace">
             <div class="player-stage">
-                <p id="player-status" role="status"></p>
-                <div id="player-frame"></div>
+                <div class="player-info">
+                    <p id="player-status" role="status"></p>
+                    <button type="button" id="try-backup" class="secondary" hidden></button>
+                    <button type="button" id="player-insights" aria-haspopup="dialog" hidden>
+                        <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 16v-2m5 2V10m5 6V6m5 10V2"/></svg>
+                        <span id="player-source"></span><span>Server Insights</span>
+                    </button>
+                </div>
+                <div id="player-screen">
+                    <div id="resume-choice" role="group" aria-labelledby="resume-label" hidden>
+                        <strong id="resume-label"></strong>
+                        <div>
+                            <button type="button" class="primary" id="resume-continue">Continue</button>
+                            <button type="button" class="secondary" id="resume-restart">Start over</button>
+                        </div>
+                    </div>
+                    <div id="player-frame"></div>
+                    <div id="intro-controls" hidden>
+                        <label for="intro-end">Jump to</label>
+                        <select id="intro-end" aria-label="Intro end time">
+                            @foreach ([30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180] as $seconds)
+                                <option value="{{ $seconds }}">{{ gmdate('i:s', $seconds) }}</option>
+                            @endforeach
+                        </select>
+                        <button type="button" id="skip-intro">
+                            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4v16l12-8zM18 4h2v16h-2z"/></svg>
+                            Skip intro
+                        </button>
+                    </div>
+                    <div id="up-next" hidden>
+                        <button type="button" id="play-next"></button>
+                        <button type="button" id="cancel-next" aria-label="Cancel automatic next episode">×</button>
+                    </div>
+                </div>
                 <div class="mobile-player-actions">
                     <button id="mobile-fullscreen" type="button" class="secondary">Fullscreen</button>
                     <button id="mobile-party-start" type="button" class="secondary">＋ Watch party</button>
@@ -208,8 +243,7 @@
                 <details class="mobile-player-help"><summary>Playback help</summary>Press play inside the player. If a source stalls, try another server in the player menu.</details>
                 <section id="episode-controls" aria-label="Series episodes" hidden>
                     <div class="episode-heading">
-                        <div id="season-pills" class="season-pills" role="tablist" aria-label="Seasons"></div>
-                        <label class="season-select-label">Season<select id="player-season"></select></label>
+                        <select id="player-season" aria-label="Season"></select>
                         <p id="episode-count" role="status"></p>
                     </div>
                     <p class="episode-note">Release dates are scheduled dates. Playback availability depends on the provider.</p>
@@ -231,6 +265,25 @@
                     <div id="party-quick-chips" class="party-quick-chips"></div>
                 </div>
             </aside>
+        </div>
+    </dialog>
+    <dialog id="server-insights" aria-labelledby="insights-title">
+        <div class="insights-heading">
+            <div><p id="insights-profile"></p><h2 id="insights-title">Server Insights</h2></div>
+            <button type="button" id="close-insights" aria-label="Close server insights" autofocus>×</button>
+        </div>
+        <p class="insights-note">Scores estimate playback smoothness across all titles for this profile on this browser. After Nebula, the player can try up to two backups scoring 90% or higher. After 7 days without a measurement, a server moves to Inactive and keeps its stats.</p>
+        <p id="insights-summary"></p>
+        <div id="source-rankings" tabindex="0" role="region" aria-label="Server rankings"></div>
+        <p id="insights-empty">Play a title to start ranking servers. The first score needs about 15 seconds of playback with this tab visible.</p>
+        <div class="insights-footer">
+            <button type="button" id="reset-rankings">Reset rankings</button>
+            <div id="confirm-rankings" hidden>
+                <p>Clear this profile’s active and inactive server history on this browser?</p>
+                <button type="button" id="keep-rankings">Cancel</button>
+                <button type="button" id="clear-rankings">Clear scores</button>
+            </div>
+            <span id="insights-feedback" role="status"></span>
         </div>
     </dialog>
     <dialog id="user-settings" class="security-dialog" aria-labelledby="user-settings-title"><h2 id="user-settings-title">Profile settings</h2><div class="user-settings-actions"><button id="user-edit-profile" class="secondary">Edit profile</button><button id="user-change-pin" class="secondary">Change PIN</button><button id="user-settings-close" class="secondary">Done</button></div></dialog>
