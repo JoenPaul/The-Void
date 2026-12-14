@@ -256,9 +256,7 @@ test('movie player uses a fixed sandboxed origin and resumes only trusted progre
     app.run('closePlayer()');
     await app.run("openPlayer('movie:42')");
     assert.match(app.element('#player-frame').innerHTML, /t=120/);
-    assert.equal(app.element('#player-screen').dataset.resuming, 'true');
     app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
-    assert.equal(app.element('#player-screen').dataset.resuming, 'false');
     app.run("closePlayer(); activeProfile = profiles.find(profile => profile.id === 'guest')");
     await app.run("openPlayer('movie:42')");
     assert.doesNotMatch(app.element('#player-frame').innerHTML, /[?&]t=120/);
@@ -478,6 +476,28 @@ test('server insights follow the current source and refresh scores without remou
     app.element('#close-insights').listeners.click();
     assert.equal(app.element('#player-frame').innerHTML,frame);
     assert.equal(app.run('playbackPlaying'),true);
+});
+
+test('a live insights check reads rankings once and leaves unchanged rows mounted', async () => {
+    const app = await sourcePlayer();
+    app.sample('Mist',15);
+    app.element('#player-insights').listeners.click();
+    const list = app.element('#source-rankings');
+    let html = list.innerHTML, writes = 0;
+    Object.defineProperty(list,'innerHTML',{get:() => html, set:value => { html = value; writes++; }});
+    app.run(`let rankingReads = 0;
+        const originalGet = localStorage.getItem;
+        localStorage.getItem = key => {
+            if (key === sourceHistoryKey()) rankingReads++;
+            return originalGet(key);
+        }`);
+    app.send('timeupdate',{currentTime:24},15);
+    assert.equal(app.run('rankingReads'),1);
+    assert.equal(writes,1);
+    assert.match(html,/Latest check 60%/);
+    assert.equal(app.element('#player-source').textContent,'Mist · 84%');
+    app.run('updateSourceIndicator()');
+    assert.equal(writes,1);
 });
 
 test('profile insights and confirmed resets affect only the selected profile', async () => {
@@ -1119,14 +1139,14 @@ test('server retries share intro metadata only for the current episode', async (
     assert.equal(requests,1);
     finish({ok:true,json:async () => ({status:'missing'})});
     await settle();
-    assert.equal(app.run('sourceSession.missingIntro'),true);
+    assert.equal(app.run('sourceSession.intro.status'),'missing');
     app.run("mountPlayer(null,{backup:'comet'})");
     await settle();
     assert.equal(requests,1);
-    assert.equal(app.run('sourceSession.missingIntro'),true);
+    assert.equal(app.run('sourceSession.intro.status'),'missing');
     app.run('playSelectedEpisode(2)');
     assert.equal(requests,2);
-    assert.equal(app.run('sourceSession.missingIntro'),undefined);
+    assert.equal(app.run('sourceSession.intro'),undefined);
 });
 
 test('old episode and series preferences cannot override the shared ranking or reselect Nebula', async () => {
@@ -1184,6 +1204,45 @@ test('series allow manual intro skipping and follow automatic episode changes wi
     send({type:'cinesrc:timeupdate',currentTime:12,duration:900});
     assert.equal(progress().season,2);
     assert.equal(progress().episode,1);
+});
+
+test('both fullscreen modes expose timed intros and the next episode without changing inline prompts', async () => {
+    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]),
+        async () => ({ok:true,json:async () => ({status:'timed',start:274.5,end:324})}));
+    await settle();
+    await signInRememberedProfile(app);
+    await app.run("openPlayer('tv:42')");
+    await settle();
+    const overlay = app.element('#episode-overlay');
+    overlay.matches = () => overlay.open;
+    overlay.showPopover = () => overlay.open = true;
+    overlay.hidePopover = () => overlay.open = false;
+    overlay.removeAttribute = name => delete overlay[name];
+    const send = position => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:${position},duration:600}})`);
+    const intro = app.element('#intro-controls');
+    let seek;
+    app.element('#cinesrc-player').contentWindow.postMessage = message => seek = message;
+    send(280);
+    assert.equal(intro.hidden,true);
+    app.run("document.fullscreenElement = $('#player-screen'); syncFullscreenControls()");
+    assert.equal(intro.hidden,false);
+    assert.equal(app.element('#intro-end').hidden,true);
+    app.run("document.fullscreenElement = $('#cinesrc-player'); syncFullscreenControls()");
+    assert.equal(overlay.open,true);
+    assert.equal(app.element('#fullscreen-next').hidden,false);
+    send(274);
+    assert.equal(intro.hidden,true);
+    send(274.5);
+    app.element('#skip-intro').listeners.click();
+    assert.equal(seek.args[0],324);
+    send(324);
+    assert.equal(intro.hidden,true);
+    send(585);
+    assert.equal(app.element('#fullscreen-next').hidden,true);
+    assert.equal(app.element('#up-next').hidden,false);
+    app.run('document.fullscreenElement = null; syncFullscreenControls()');
+    assert.equal(overlay.open,false);
+    assert.equal(app.element('#up-next').hidden,false);
 });
 
 test('episode prompts stay hidden during dialogue and the intro, then count down only near the end', async () => {

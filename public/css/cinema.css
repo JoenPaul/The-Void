@@ -480,7 +480,7 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
  .detail-layout .detail-overview{max-height:clamp(54px,18dvh,144px);overflow:auto;overscroll-behavior:contain;margin:8px 0;scrollbar-width:thin}
  .detail-actions{display:grid;gap:8px}
  .detail-actions button{width:100%;min-height:44px}
- #player,#player:has(#party-drawer:not([hidden])){position:fixed;inset:4px 0 auto;margin:0 auto;width:calc(100% - 8px);max-width:calc(100% - 8px);box-sizing:border-box;padding:clamp(8px,3vw,12px);border-radius:16px;max-height:calc(100dvh - 8px);overflow-y:auto;overscroll-behavior:contain}
+ #player,#player:has(#party-drawer:not([hidden])){position:fixed;inset:0;margin:auto;width:calc(100% - 16px);max-width:calc(100% - 16px);box-sizing:border-box;padding:clamp(8px,3vw,12px);border-radius:16px;max-height:88dvh;overflow-y:auto;overscroll-behavior:contain}
  html:has(#player[open]){overflow:hidden}
  .player-title-wrap,.party-meta,.party-quick-chip{overflow-wrap:anywhere}
  .party-drawer,.party-invite-form,.party-invite-form select,.party-quick-chip{min-width:0;max-width:100%}
@@ -536,6 +536,12 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
 }
 
 #player-screen{position:relative;margin-inline:auto}
+#episode-overlay[popover]{position:fixed;inset:0;margin:0;width:100%;height:100%;padding:0;border:0;background:transparent;pointer-events:none}
+#episode-overlay>div{pointer-events:auto;z-index:1}
+#exit-fullscreen{display:none}
+#player-screen:fullscreen #exit-fullscreen,#fullscreen-next{display:grid;place-items:center;position:absolute;right:12px;top:max(12%,48px);width:40px;height:40px;padding:0;border-radius:50%;background:#0009;color:white;font-size:22px;pointer-events:auto;z-index:1}
+#player-screen:fullscreen #fullscreen-next{right:60px}
+#player-screen:fullscreen #player-frame:empty{display:none}
 #resume-choice:not([hidden]){display:grid;justify-items:center;align-content:center;gap:16px;min-height:clamp(144px,45vw,220px);padding:16px 8px;border:1px solid var(--border-elevated);border-radius:14px;background:radial-gradient(ellipse at top,#2a1b40,#0c0a11);text-align:center}
 #resume-choice>div{display:flex;justify-content:center;flex-wrap:wrap;gap:10px}
 #resume-choice button{min-height:44px;margin:0;padding:10px 16px;font-size:15px}
@@ -569,21 +575,24 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
  #intro-end,#skip-intro{font-size:16px;padding:0 8px}
 }
 @media(orientation:landscape) and (max-height:500px){
- #player,#player:has(#party-drawer:not([hidden])){max-height:calc(100dvh - 8px);padding:6px 12px;overflow-y:auto}
+ #player,#player:has(#party-drawer:not([hidden])){max-height:92dvh;padding:6px 12px;overflow-y:auto}
  #player-status:has(.playback-instruction){display:none}
  #player-status{padding:2px 8px;margin-bottom:4px}
  #player-screen{max-width:calc((100dvh - 124px) * 16 / 9)}
  #player-frame:not(:empty){min-height:0}
  .player-heading h2{font-size:18px;margin:0}
 }
-@media(max-width:700px),(max-height:500px){
- #player-screen[data-resuming="true"]:not(:fullscreen){max-width:none}
- #player-screen[data-resuming="true"]:not(:fullscreen) #player-frame:not(:empty){height:clamp(304px,calc(100dvh - 140px),360px);aspect-ratio:auto}
-}
-@media(orientation:landscape) and (max-height:420px){
- .player-stage:has(#player-screen[data-resuming="true"]:not(:fullscreen)){display:grid;grid-template-columns:minmax(0,1fr)}
- #player-screen[data-resuming="true"]:not(:fullscreen){grid-row:1;width:100%;margin-bottom:8px}
- #player-screen[data-resuming="true"]:not(:fullscreen) #player-frame:not(:empty){height:max(250px,calc(100dvh - 72px))}
+@media(max-width:800px),(max-height:500px),(pointer:coarse) and (max-width:1100px){
+ /* Scale the cross-origin controls while keeping the video fitted to its frame. */
+ #player-frame{position:relative}
+ #player-frame iframe:not(:fullscreen){position:absolute;inset:0;width:125%;height:125%;transform:scale(.8);transform-origin:top left}
+ #resume-choice:not([hidden]){width:100%;min-height:0;aspect-ratio:16/9;gap:10px;font-size:15px}
+ #resume-choice button,.mobile-player-actions button{font-size:13px;padding:8px 12px;min-height:40px}
+ #intro-end,#skip-intro,#up-next button{font-size:13px;min-height:38px;padding-inline:8px}
+ #skip-intro{gap:4px;background:#100d19b3}
+ #skip-intro svg{width:14px;height:14px}
+ #player #cancel-next{font-size:20px;min-width:38px}
+ #player-screen:not(:fullscreen) #episode-overlay:not([popover])>div:not([hidden]){bottom:28%}
 }
 @media(min-width:1600px),(min-width:1100px) and (hover:none){
  #intro-controls:not([hidden]){font-size:clamp(18px,1.2vw,28px);gap:16px}

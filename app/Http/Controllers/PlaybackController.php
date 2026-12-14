@@ -35,7 +35,7 @@ class PlaybackController extends Controller
             if (! preg_match('/^tt[0-9]+$/', $imdb)) {
                 throw new UnexpectedValueException('Invalid IMDb ID.');
             }
-            $status = Cache::remember("playback.intro.v1.{$imdb}.{$season}.{$episode}", 3600, function () use ($imdb, $season, $episode): string {
+            $metadata = Cache::remember("playback.intro.v2.{$imdb}.{$season}.{$episode}", 3600, function () use ($imdb, $season, $episode): array {
                 $data = Http::acceptJson()->withOptions(['verify' => config('services.catalog.ca_bundle')])
                     ->connectTimeout(2)->timeout(4)->get('https://api.introdb.app/segments', [
                         'imdb_id' => $imdb, 'season' => $season, 'episode' => $episode,
@@ -45,13 +45,22 @@ class PlaybackController extends Controller
                     throw new UnexpectedValueException('Invalid episode metadata.');
                 }
                 if (($data['no_intro'] ?? false) === true) {
-                    return 'none';
+                    return ['status' => 'none'];
+                }
+                if ($data['intro'] === null) {
+                    return ['status' => 'missing'];
                 }
 
-                return $data['intro'] === null ? 'missing' : 'timed';
+                $start = $data['intro']['start_sec'] ?? null;
+                $end = $data['intro']['end_sec'] ?? null;
+                if (! is_numeric($start) || ! is_numeric($end) || $start < 0 || $end <= $start || $end >= 604800) {
+                    throw new UnexpectedValueException('Invalid intro times.');
+                }
+
+                return ['status' => 'timed', 'start' => (float) $start, 'end' => (float) $end];
             });
 
-            return response()->json(['status' => $status]);
+            return response()->json($metadata);
         } catch (ConnectionException|RequestException|UnexpectedValueException) {
             return response()->json(['status' => 'unknown'], 503);
         }

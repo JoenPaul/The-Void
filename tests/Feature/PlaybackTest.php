@@ -34,7 +34,7 @@ class PlaybackTest extends TestCase
                 ->push([], 503),
         ]);
         $base = '/playback/tv/66732/season/1/episode/';
-        $this->getJson($base.'2/intro')->assertExactJson(['status' => 'timed']);
+        $this->getJson($base.'2/intro')->assertExactJson(['status' => 'timed', 'start' => 274.5, 'end' => 324]);
         $this->getJson($base.'2/intro')->assertOk();
         $this->getJson($base.'3/intro')->assertExactJson(['status' => 'missing']);
         $this->getJson($base.'4/intro')->assertExactJson(['status' => 'none']);

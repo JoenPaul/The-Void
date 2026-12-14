@@ -219,22 +219,28 @@
                         </div>
                     </div>
                     <div id="player-frame"></div>
-                    <div id="intro-controls" hidden>
-                        <label for="intro-end">Jump to</label>
-                        <select id="intro-end" aria-label="Intro end time">
-                            @foreach ([30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180] as $seconds)
-                                <option value="{{ $seconds }}">{{ gmdate('i:s', $seconds) }}</option>
-                            @endforeach
-                        </select>
-                        <button type="button" id="skip-intro">
-                            <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4v16l12-8zM18 4h2v16h-2z"/></svg>
-                            Skip intro
+                    <div id="episode-overlay">
+                        <button id="fullscreen-next" type="button" aria-label="Next episode" title="Next episode" hidden>
+                            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4v16l12-8zM18 4h2v16h-2z"/></svg>
                         </button>
+                        <div id="intro-controls" hidden>
+                            <label for="intro-end">Jump to</label>
+                            <select id="intro-end" aria-label="Intro end time">
+                                @foreach ([30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180] as $seconds)
+                                    <option value="{{ $seconds }}">{{ gmdate('i:s', $seconds) }}</option>
+                                @endforeach
+                            </select>
+                            <button type="button" id="skip-intro">
+                                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4v16l12-8zM18 4h2v16h-2z"/></svg>
+                                Skip intro
+                            </button>
+                        </div>
+                        <div id="up-next" hidden>
+                            <button type="button" id="play-next"></button>
+                            <button type="button" id="cancel-next" aria-label="Cancel automatic next episode">×</button>
+                        </div>
                     </div>
-                    <div id="up-next" hidden>
-                        <button type="button" id="play-next"></button>
-                        <button type="button" id="cancel-next" aria-label="Cancel automatic next episode">×</button>
-                    </div>
+                    <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen">×</button>
                 </div>
                 <div class="mobile-player-actions">
                     <button id="mobile-fullscreen" type="button" class="secondary">Fullscreen</button>
@@ -272,7 +278,7 @@
             <div><p id="insights-profile"></p><h2 id="insights-title">Server Insights</h2></div>
             <button type="button" id="close-insights" aria-label="Close server insights" autofocus>×</button>
         </div>
-        <p class="insights-note">Scores estimate playback smoothness across all titles for this profile on this browser. After Nebula, the player can try up to two backups scoring 90% or higher. After 7 days without a measurement, a server moves to Inactive and keeps its stats.</p>
+        <p class="insights-note">Scores track playback smoothness for this profile on this browser. Each 15-second check updates the score, giving recent playback more weight. After Nebula, the player can try two backups scoring at least 90%. Servers go inactive after 7 days without a check.</p>
         <p id="insights-summary"></p>
         <div id="source-rankings" tabindex="0" role="region" aria-label="Server rankings"></div>
         <p id="insights-empty">Play a title to start ranking servers. The first score needs about 15 seconds of playback with this tab visible.</p>

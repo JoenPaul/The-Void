@@ -23,6 +23,7 @@ const playbackProgress = () => {
 };
 function playerProgressKey() { return playbackProfileId + ':' + playbackTitle.id; }
 function closePlayer(leaveParty = true) {
+    if (document.fullscreenElement === $('#player-screen')) document.exitFullscreen().catch(() => {});
     stopSourceChecks();
     if ($('#server-insights').open) $('#server-insights').close();
     sourceSession = null;
@@ -293,11 +294,12 @@ function nextRankedBackup(session, history) {
     return rankedBackup(excluded, history);
 }
 function stopDiscovery() {
-    if (sourceSession) {
+    if (sourceSession?.discoveryTimer != null) {
         clearTimeout(sourceSession.discoveryTimer);
         sourceSession.discoveryTimer = null;
     }
-    $('#try-backup').hidden = true;
+    const button = $('#try-backup');
+    if (!button.hidden) button.hidden = true;
 }
 function canRetryDiscovery(session) {
     return session && session === sourceSession && playbackData && !activeParty && !playbackStarted
@@ -348,6 +350,9 @@ function handleStalledStart(session) {
 function validSourceId(id) {
     return typeof id === 'string' && id.length <= 128 && id.trim().length > 0;
 }
+function compareSourceScores(a,b) {
+    return b.score - a.score || b.updatedAt - a.updatedAt;
+}
 function sourceHistory(profileId = playbackProfileId) {
     const key = sourceHistoryKey(profileId);
     const history = unsavedSourceHistory.get(key) ?? read(key, []);
@@ -365,7 +370,7 @@ function sourceHistory(profileId = playbackProfileId) {
         if (now - item.updatedAt >= 7 * 86400000) inactive.push(item);
         else active.push(item);
     }
-    active.sort((a,b) => b.score - a.score || b.updatedAt - a.updatedAt);
+    active.sort(compareSourceScores);
     inactive.sort((a,b) => b.updatedAt - a.updatedAt);
     return {active, inactive};
 }
@@ -383,16 +388,22 @@ function sourcePercent(score) { return Math.floor(score * 100 + 1e-9); }
 function sourceMeasurementStatus() {
     return sourceSession?.missedChecks >= 4 ? 'No timing data' : 'Learning';
 }
-function updateSourceIndicator() {
+function updateSourceIndicator(snapshot) {
     const id = sourceSession?.id;
-    const item = id && sourceSession.missedChecks < 4 && rankedSources().find(source => sameSource(source.id,id));
-    $('#player-source').textContent = id ? sourceLabel(id) + ' · ' + (item ? sourcePercent(item.score) + '%' : sourceMeasurementStatus()) : '';
-    $('#player-insights').dataset.rating = item ? sourceRating(item.score) : 'Learning';
-    if ($('#server-insights').open) renderServerInsights();
+    if (id && sourceSession.missedChecks < 4) snapshot ??= sourceHistory();
+    const item = id && sourceSession.missedChecks < 4 && snapshot.active.find(source => sameSource(source.id,id));
+    const label = id ? sourceLabel(id) + ' · ' + (item ? sourcePercent(item.score) + '%' : sourceMeasurementStatus()) : '';
+    const rating = item ? sourceRating(item.score) : 'Learning';
+    const source = $('#player-source'), button = $('#player-insights');
+    if (source.textContent !== label) source.textContent = label;
+    if (button.dataset.rating !== rating) button.dataset.rating = rating;
+    if ($('#server-insights').open) renderServerInsights(activeProfile?.id === playbackProfileId ? snapshot : undefined);
 }
-function renderServerInsights() {
+let renderedRankings = '';
+let measurementDateFormat;
+function renderServerInsights(snapshot) {
     if (!activeProfile) return;
-    const {active:history, inactive} = sourceHistory(activeProfile.id);
+    const {active:history, inactive} = snapshot ?? sourceHistory(activeProfile.id);
     const hasHistory = history.length + inactive.length > 0;
     const inPlayer = playbackData && playbackProfileId === activeProfile.id;
     const current = inPlayer ? sourceSession?.id : null;
@@ -408,16 +419,22 @@ function renderServerInsights() {
     $('#insights-empty').hidden = hasHistory;
     $('#source-rankings').hidden = !hasHistory;
     $('#reset-rankings').hidden = !hasHistory || !$('#confirm-rankings').hidden;
-    $('#source-rankings').innerHTML = (history.length ? `<h3>Active</h3><ol>${sourceRows(history,current,backup)}</ol>` : '')
+    const rankings = (history.length ? `<h3>Active</h3><ol>${sourceRows(history,current,backup)}</ol>` : '')
         + (inactive.length ? `<h3>Inactive</h3><ul class="inactive-sources">${sourceRows(inactive)}</ul>` : '');
+    if (rankings !== renderedRankings) {
+        $('#source-rankings').innerHTML = rankings;
+        renderedRankings = rankings;
+    }
 }
 function sourceRows(items, current, backup) {
+    measurementDateFormat ??= new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
     return items.map((item,index) => {
         const rating = sourceRating(item.score), percent = sourcePercent(item.score);
         const sessions = sourceCount(item.sessions), checks = sourceCount(item.checks);
-        const lastUsed = new Date(item.updatedAt).toLocaleString(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+        const lastUsed = measurementDateFormat.format(item.updatedAt);
+        const latest = Number.isFinite(item.latest) && item.latest >= 0 && item.latest <= 1 ? 'Latest check ' + sourcePercent(item.latest) + '%' : '';
         const details = [sessions ? sessions + (sessions === 1 ? ' session' : ' sessions') : '',
-            checks ? sourceCount(item.slow) + ' slow / ' + checks + (checks === 1 ? ' check' : ' checks') : '', 'Last measured ' + lastUsed];
+            checks ? sourceCount(item.slow) + ' slow / ' + checks + (checks === 1 ? ' check' : ' checks') : '', latest, 'Last measured ' + lastUsed];
         return `<li data-rating="${rating}"><span class="source-rank">${String(index + 1).padStart(2,'0')}</span>
             <div class="source-details"><div class="source-heading"><strong>${escapeHtml(sourceLabel(item.id))}</strong>
             ${sameSource(item.id,current) ? '<span>Current</span>' : ''}${sameSource(item.id,backup) ? '<span>Backup</span>' : ''}</div>
@@ -444,10 +461,14 @@ function recordSourceScore(id, sample) {
     const score = Number((previous ? previous.score * .6 + sample * .4 : sample).toFixed(5));
     const sessions = sourceCount(stats?.sessions) + (previous && sourceSession?.measured.has(id.toLowerCase()) ? 0 : 1);
     sourceSession?.measured.add(id.toLowerCase());
-    remaining.unshift({id, score, updatedAt:Date.now(), sessions,
-        checks:sourceCount(stats?.checks) + 1, slow:sourceCount(stats?.slow) + Number(sample < minimumBackupScore)});
-    saveSourceHistory(sourceHistoryKey(), remaining.slice(0,32).concat(inactive.filter(item => !sameSource(item.id,id))));
-    updateSourceIndicator();
+    const measured = {id, score, latest:sample, updatedAt:Date.now(), sessions,
+        checks:sourceCount(stats?.checks) + 1, slow:sourceCount(stats?.slow) + Number(sample < minimumBackupScore)};
+    const active = remaining.slice(0,31);
+    const rank = active.findIndex(item => compareSourceScores(measured,item) <= 0);
+    active.splice(rank < 0 ? active.length : rank,0,measured);
+    const archived = inactive.filter(item => !sameSource(item.id,id));
+    saveSourceHistory(sourceHistoryKey(), active.concat(archived));
+    updateSourceIndicator({active, inactive:archived});
 }
 function trackSourcePlayback(data) {
     const session = sourceSession;
@@ -534,9 +555,9 @@ function validIntroEnd(seconds) {
 function resetEpisodeControls() {
     stopSourceChecks();
     $('#resume-choice').hidden = true;
-    $('#player-screen').dataset.resuming = 'false';
     $('#player-insights').hidden = true;
     $('#up-next').hidden = true;
+    $('#fullscreen-next').hidden = true;
     $('#intro-controls').hidden = true;
 }
 async function fetchIntroStatus(signal) {
@@ -544,7 +565,7 @@ async function fetchIntroStatus(signal) {
         headers:{Accept:'application/json'}, signal,
     });
     if (response.status >= 500) throw new Error('Intro metadata temporarily unavailable');
-    return response.ok ? (await response.json()).status : 'unknown';
+    return response.ok ? response.json() : {status:'unknown'};
 }
 async function checkIntroMetadata(retry = true) {
     if (playbackData?.type !== 'tv' || (activeParty && !activeParty.is_host)) return;
@@ -552,9 +573,9 @@ async function checkIntroMetadata(retry = true) {
     const signal = playbackController.signal;
     try {
         session.introStatus ??= fetchIntroStatus(signal);
-        const status = await session.introStatus;
-        if (session !== sourceSession || !playbackData || status !== 'missing') return;
-        session.missingIntro = true;
+        const metadata = await session.introStatus;
+        if (session !== sourceSession || !playbackData) return;
+        session.intro = metadata;
         updateEpisodeControls();
     } catch {
         session.introStatus = null;
@@ -565,11 +586,11 @@ async function checkIntroMetadata(retry = true) {
         }
     }
 }
-function nextEpisodeTarget() {
+function nextEpisodeTarget(manual = false) {
     if (playbackData?.type !== 'tv' || !playbackStarted || !latestPlaybackTime || !sourceSession
-        || sourceSession.cancelledNext || (activeParty && !activeParty.is_host)) return;
+        || (!manual && sourceSession.cancelledNext) || (activeParty && !activeParty.is_host)) return;
     const remaining = Math.ceil(latestPlaybackTime.duration - latestPlaybackTime.position);
-    if (latestPlaybackTime.duration <= 20 || remaining > 20) return;
+    if (!manual && (latestPlaybackTime.duration <= 20 || remaining > 20)) return;
     const next = seasonEpisodes.find(item => item.number === playbackEpisode + 1);
     if (next) {
         if (next.released === false) return;
@@ -580,15 +601,27 @@ function nextEpisodeTarget() {
         return {season:playbackSeason + 1, episode:1, remaining};
     }
 }
-function playNextEpisode() {
-    const next = nextEpisodeTarget();
+function playNextEpisode(manual = false) {
+    const next = nextEpisodeTarget(manual);
     if (!next) return;
     sourceSession.cancelledNext = true;
     $('#up-next').hidden = true;
     navigatePlayerEpisode(next.season, next.episode, {autoplay:true});
 }
+function playerIsFullscreen() {
+    const screen = document.fullscreenElement;
+    return Boolean(screen && (screen === $('#player-screen') || screen === $('#cinesrc-player')));
+}
+function fullscreenIntro() {
+    const intro = sourceSession?.intro;
+    if (playerIsFullscreen() && intro?.status === 'timed' && Number.isFinite(intro.start) && Number.isFinite(intro.end)
+        && intro.start >= 0 && intro.start < intro.end && intro.end < latestPlaybackTime?.duration) return intro;
+}
 function updateEpisodeControls() {
     const next = nextEpisodeTarget();
+    const manual = $('#fullscreen-next');
+    const hideManual = Boolean(next) || !playerIsFullscreen() || !nextEpisodeTarget(true);
+    if (manual.hidden !== hideManual) manual.hidden = hideManual;
     const prompt = $('#up-next');
     if (prompt.hidden !== !next) prompt.hidden = !next;
     if (next) {
@@ -596,14 +629,17 @@ function updateEpisodeControls() {
         if ($('#play-next').textContent !== text) $('#play-next').textContent = text;
     }
     const controls = $('#intro-controls');
-    const target = Number($('#intro-end').value);
+    const timed = fullscreenIntro();
+    const target = timed?.end ?? Number($('#intro-end').value);
     const available = !next && playbackData?.type === 'tv' && playbackStarted && latestPlaybackTime
         && (!activeParty || activeParty.is_host) && !sourceSession?.nativeIntroUsed
-        && latestPlaybackTime.position < 180 && latestPlaybackTime.duration > 30;
-    const visible = available && sourceSession?.missingIntro && latestPlaybackTime.position < target;
+        && latestPlaybackTime.duration > 30;
+    const visible = available && latestPlaybackTime.position < target
+        && (timed ? latestPlaybackTime.position >= timed.start : sourceSession?.intro?.status === 'missing');
     if (controls.hidden !== !visible) controls.hidden = !visible;
     if (!visible) return;
-    const disabled = !validIntroEnd(target) || target <= latestPlaybackTime.position || target >= latestPlaybackTime.duration;
+    if ($('#intro-end').hidden !== Boolean(timed)) $('#intro-end').hidden = Boolean(timed);
+    const disabled = (!timed && !validIntroEnd(target)) || target <= latestPlaybackTime.position || target >= latestPlaybackTime.duration;
     if ($('#skip-intro').disabled !== disabled) $('#skip-intro').disabled = disabled;
 }
 function chooseResume(restart) {
@@ -653,7 +689,6 @@ function mountPlayer(progress, retry = null, resumeChosen = false) {
     const sameEpisode = playbackData.type === 'movie' || (progress?.season === playbackSeason && progress?.episode === playbackEpisode);
     const startPosition = sameEpisode && Number.isFinite(progress?.position) && progress.position >= 0 && progress.position < 604800 ? Math.floor(progress.position) : 0;
     if (isGuest || startPosition > 10) url.searchParams.set('t', String(startPosition));
-    $('#player-screen').dataset.resuming = String(!isGuest && !advance && startPosition > 10);
     latestPlaybackTime = sameEpisode && Number.isFinite(progress?.position) && progress.position > 0 ? {position:Math.floor(progress.position), duration:progress.duration || 0} : null;
     lastProgressWrite = 0;
     playbackStarted = false;
@@ -758,7 +793,6 @@ function handlePlayerMessage(event) {
         syncGuestPlayback(true);
     }
     if (data.type === 'cinesrc:play') {
-        $('#player-screen').dataset.resuming = 'false';
         playbackStarted = true;
         playbackPlaying = true;
         scheduleSourceCheck();
@@ -1341,7 +1375,8 @@ $('#clear-rankings').addEventListener('click', () => {
     updateSourceIndicator();
     $('#close-insights').focus();
 });
-$('#play-next').addEventListener('click', playNextEpisode);
+$('#play-next').addEventListener('click', () => playNextEpisode());
+$('#fullscreen-next').addEventListener('click', () => playNextEpisode(true));
 $('#cancel-next').addEventListener('click', () => {
     if (sourceSession) sourceSession.cancelledNext = true;
     $('#up-next').hidden = true;
@@ -1355,13 +1390,27 @@ $('#intro-end').addEventListener('change', () => {
 $('#skip-intro').addEventListener('click', () => {
     updateEpisodeControls();
     if ($('#intro-controls').hidden || $('#skip-intro').disabled) return;
-    const target = Number($('#intro-end').value);
+    const target = fullscreenIntro()?.end ?? Number($('#intro-end').value);
     const iframe = $('#cinesrc-player');
     if (!iframe?.contentWindow) return;
     iframe.contentWindow.postMessage({type:'cinesrc:command', command:'seek', args:[target]}, playerOrigin);
     if (sourceSession) sourceSession.start = null;
     iframe.focus();
 });
+function syncFullscreenControls() {
+    const overlay = $('#episode-overlay');
+    // The embedded player's own fullscreen action puts the iframe above its siblings.
+    if (document.fullscreenElement && document.fullscreenElement === $('#cinesrc-player') && overlay.showPopover) {
+        overlay.popover = 'manual';
+        if (!overlay.matches(':popover-open')) overlay.showPopover();
+    } else if (overlay.popover) {
+        overlay.hidePopover();
+        overlay.removeAttribute('popover');
+    }
+    updateEpisodeControls();
+}
+document.addEventListener('fullscreenchange', syncFullscreenControls);
+$('#exit-fullscreen').addEventListener('click', () => document.exitFullscreen());
 $('#mobile-fullscreen').hidden = !document.fullscreenEnabled;
 $('#mobile-fullscreen').addEventListener('click', async () => {
     try { await $('#player-screen').requestFullscreen(); }
