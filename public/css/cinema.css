@@ -539,8 +539,7 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
 #episode-overlay[popover]{position:fixed;inset:0;margin:0;width:100%;height:100%;padding:0;border:0;background:transparent;pointer-events:none}
 #episode-overlay>div{pointer-events:auto;z-index:1}
 #exit-fullscreen{display:none}
-#player-screen:fullscreen #exit-fullscreen,#fullscreen-next{display:grid;place-items:center;position:absolute;right:12px;top:max(12%,48px);width:40px;height:40px;padding:0;border-radius:50%;background:#0009;color:white;font-size:22px;pointer-events:auto;z-index:1}
-#player-screen:fullscreen #fullscreen-next{right:60px}
+#player-screen:fullscreen #exit-fullscreen{display:grid;place-items:center;position:absolute;right:12px;top:max(12%,48px);width:40px;height:40px;padding:0;border-radius:50%;background:#0009;color:white;font-size:22px;pointer-events:auto;z-index:1}
 #player-screen:fullscreen #player-frame:empty{display:none}
 #resume-choice:not([hidden]){display:grid;justify-items:center;align-content:center;gap:16px;min-height:clamp(144px,45vw,220px);padding:16px 8px;border:1px solid var(--border-elevated);border-radius:14px;background:radial-gradient(ellipse at top,#2a1b40,#0c0a11);text-align:center}
 #resume-choice>div{display:flex;justify-content:center;flex-wrap:wrap;gap:10px}

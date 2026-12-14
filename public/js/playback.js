@@ -521,16 +521,15 @@ function trackSourcePlayback(data) {
     }
 
     // Estimate stalls from media time lost during uninterrupted foreground playback.
-    const point = {time:now, position};
     const start = session.start;
     if (!start) {
-        session.start = point;
+        session.start = {time:now, position};
         return;
     }
-    const seconds = (point.time - start.time) / 1000;
-    const advanced = (point.position - start.position) / session.rate;
+    const seconds = (now - start.time) / 1000;
+    const advanced = (position - start.position) / session.rate;
     if (seconds < 0 || seconds > 60 || advanced < 0 || advanced > seconds + 2) {
-        session.start = point;
+        session.start = {time:now, position};
         return;
     }
     if (!session.started && advanced > 0) {
@@ -544,7 +543,7 @@ function trackSourcePlayback(data) {
     }
     // Allow for small differences in when the iframe delivers each update.
     recordSourceScore(session.id, advanced >= seconds - .1 ? 1 : advanced / seconds);
-    session.start = point;
+    session.start = {time:now, position};
 }
 function introPreferenceKey() {
     return 'void.intro.v1:' + playbackProfileId + ':' + playbackData.id;
@@ -557,7 +556,6 @@ function resetEpisodeControls() {
     $('#resume-choice').hidden = true;
     $('#player-insights').hidden = true;
     $('#up-next').hidden = true;
-    $('#fullscreen-next').hidden = true;
     $('#intro-controls').hidden = true;
 }
 async function fetchIntroStatus(signal) {
@@ -586,11 +584,11 @@ async function checkIntroMetadata(retry = true) {
         }
     }
 }
-function nextEpisodeTarget(manual = false) {
+function nextEpisodeTarget() {
     if (playbackData?.type !== 'tv' || !playbackStarted || !latestPlaybackTime || !sourceSession
-        || (!manual && sourceSession.cancelledNext) || (activeParty && !activeParty.is_host)) return;
+        || sourceSession.cancelledNext || (activeParty && !activeParty.is_host)) return;
     const remaining = Math.ceil(latestPlaybackTime.duration - latestPlaybackTime.position);
-    if (!manual && (latestPlaybackTime.duration <= 20 || remaining > 20)) return;
+    if (latestPlaybackTime.duration <= 20 || remaining > 20) return;
     const next = seasonEpisodes.find(item => item.number === playbackEpisode + 1);
     if (next) {
         if (next.released === false) return;
@@ -601,8 +599,8 @@ function nextEpisodeTarget(manual = false) {
         return {season:playbackSeason + 1, episode:1, remaining};
     }
 }
-function playNextEpisode(manual = false) {
-    const next = nextEpisodeTarget(manual);
+function playNextEpisode() {
+    const next = nextEpisodeTarget();
     if (!next) return;
     sourceSession.cancelledNext = true;
     $('#up-next').hidden = true;
@@ -614,14 +612,12 @@ function playerIsFullscreen() {
 }
 function fullscreenIntro() {
     const intro = sourceSession?.intro;
-    if (playerIsFullscreen() && intro?.status === 'timed' && Number.isFinite(intro.start) && Number.isFinite(intro.end)
-        && intro.start >= 0 && intro.start < intro.end && intro.end < latestPlaybackTime?.duration) return intro;
+    if (intro?.status === 'timed' && Number.isFinite(intro.start) && Number.isFinite(intro.end)
+        && intro.start >= 0 && latestPlaybackTime?.position >= intro.start && latestPlaybackTime.position < intro.end
+        && intro.end < latestPlaybackTime.duration && playerIsFullscreen()) return intro;
 }
 function updateEpisodeControls() {
     const next = nextEpisodeTarget();
-    const manual = $('#fullscreen-next');
-    const hideManual = Boolean(next) || !playerIsFullscreen() || !nextEpisodeTarget(true);
-    if (manual.hidden !== hideManual) manual.hidden = hideManual;
     const prompt = $('#up-next');
     if (prompt.hidden !== !next) prompt.hidden = !next;
     if (next) {
@@ -630,12 +626,11 @@ function updateEpisodeControls() {
     }
     const controls = $('#intro-controls');
     const timed = fullscreenIntro();
-    const target = timed?.end ?? Number($('#intro-end').value);
-    const available = !next && playbackData?.type === 'tv' && playbackStarted && latestPlaybackTime
+    const fallback = sourceSession?.intro?.status === 'missing' && latestPlaybackTime?.position < 180;
+    const target = timed?.end ?? (fallback ? Number($('#intro-end').value) : 0);
+    const visible = !next && playbackData?.type === 'tv' && playbackStarted && latestPlaybackTime
         && (!activeParty || activeParty.is_host) && !sourceSession?.nativeIntroUsed
-        && latestPlaybackTime.duration > 30;
-    const visible = available && latestPlaybackTime.position < target
-        && (timed ? latestPlaybackTime.position >= timed.start : sourceSession?.intro?.status === 'missing');
+        && latestPlaybackTime.duration > 30 && latestPlaybackTime.position < target;
     if (controls.hidden !== !visible) controls.hidden = !visible;
     if (!visible) return;
     if ($('#intro-end').hidden !== Boolean(timed)) $('#intro-end').hidden = Boolean(timed);
@@ -722,8 +717,8 @@ function handlePlayerMessage(event) {
     const data = event.data;
     if (data.type === 'cinesrc:close') { closePlayer(); return; }
     const firstAttempt = !activeParty && !playbackStarted && sourceSession?.preferred === firstServer && !sourceSession.switched;
-    if (['cinesrc:ready','cinesrc:loadedmetadata','cinesrc:play','cinesrc:pause','cinesrc:seeking'].includes(data.type)
-        || (data.type === 'cinesrc:timeupdate' && data.currentTime > 0)) {
+    if (sourceSession?.discoveryTimer != null && (['cinesrc:ready','cinesrc:loadedmetadata','cinesrc:play','cinesrc:pause','cinesrc:seeking'].includes(data.type)
+        || (data.type === 'cinesrc:timeupdate' && data.currentTime > 0))) {
         stopDiscovery();
     }
     // CineSrc can select an alternate source without sending a separate error.
@@ -1375,8 +1370,7 @@ $('#clear-rankings').addEventListener('click', () => {
     updateSourceIndicator();
     $('#close-insights').focus();
 });
-$('#play-next').addEventListener('click', () => playNextEpisode());
-$('#fullscreen-next').addEventListener('click', () => playNextEpisode(true));
+$('#play-next').addEventListener('click', playNextEpisode);
 $('#cancel-next').addEventListener('click', () => {
     if (sourceSession) sourceSession.cancelledNext = true;
     $('#up-next').hidden = true;

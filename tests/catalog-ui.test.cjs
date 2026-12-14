@@ -1229,7 +1229,7 @@ test('both fullscreen modes expose timed intros and the next episode without cha
     assert.equal(app.element('#intro-end').hidden,true);
     app.run("document.fullscreenElement = $('#cinesrc-player'); syncFullscreenControls()");
     assert.equal(overlay.open,true);
-    assert.equal(app.element('#fullscreen-next').hidden,false);
+    assert.equal(app.element('#up-next').hidden,true);
     send(274);
     assert.equal(intro.hidden,true);
     send(274.5);
@@ -1237,8 +1237,10 @@ test('both fullscreen modes expose timed intros and the next episode without cha
     assert.equal(seek.args[0],324);
     send(324);
     assert.equal(intro.hidden,true);
-    send(585);
-    assert.equal(app.element('#fullscreen-next').hidden,true);
+    send(579);
+    assert.equal(app.element('#up-next').hidden,true);
+    send(580);
+    assert.equal(app.element('#play-next').textContent,'Next episode · 20s');
     assert.equal(app.element('#up-next').hidden,false);
     app.run('document.fullscreenElement = null; syncFullscreenControls()');
     assert.equal(overlay.open,false);

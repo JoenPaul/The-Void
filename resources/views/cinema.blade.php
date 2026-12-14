@@ -220,9 +220,6 @@
                     </div>
                     <div id="player-frame"></div>
                     <div id="episode-overlay">
-                        <button id="fullscreen-next" type="button" aria-label="Next episode" title="Next episode" hidden>
-                            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M5 4v16l12-8zM18 4h2v16h-2z"/></svg>
-                        </button>
                         <div id="intro-controls" hidden>
                             <label for="intro-end">Jump to</label>
                             <select id="intro-end" aria-label="Intro end time">
