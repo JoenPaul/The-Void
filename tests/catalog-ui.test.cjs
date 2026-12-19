@@ -245,6 +245,7 @@ test('movie player uses a fixed sandboxed origin and resumes only trusted progre
     const html = app.element('#player-frame').innerHTML;
     assert.match(html, /https:\/\/cinesrc.st\/embed\/movie\/42/);
     assert.match(html, /autonext=false/);
+    assert.equal(app.element('#playback-provider').textContent,'Playback provided by CineSrc.');
     assert.doesNotMatch(html, /autoskip/);
     assert.match(html, /sandbox="allow-scripts allow-same-origin allow-presentation"/);
     assert.doesNotMatch(html, /allow-popups|test-csrf|joen/);
@@ -280,6 +281,195 @@ async function sourcePlayer() {
     };
     return app;
 }
+
+async function animeMoviePlayer() {
+    const movie = {...title('movie:42','DanMachi: Arrow of the Orion'),genres:['Drama','Anime']};
+    const app = setup(async url => url === '/playback/anime/movie/42/1/1'
+        ? {ok:true,json:async () => ({id:101166,episode:1})} : response([movie]), new Map([['void.active',JSON.stringify('joen')]]));
+    app.run("window.location = {origin:'http://127.0.0.1:8000'}");
+    await settle();
+    await signInRememberedProfile(app);
+    await app.run("openPlayer('movie:42')");
+    await settle();
+    app.sendAnime = (event, fields = {}) => app.run("handlePlayerMessage({origin:animeOrigin,source:$('#cinesrc-player').contentWindow,data:" +
+        JSON.stringify({source:'aniembed',version:1,type:'event',name:event,data:fields}) + "})");
+    return app;
+}
+
+test('remounting the same anime reuses the mapping and keeps the resume point', async () => {
+    const app = await animeMoviePlayer();
+    app.run('let lookups = 0; fetch = async () => { lookups++; return {ok:false} }');
+    await app.run('mountPlayer({position:190,duration:4940}, null, true)');
+    assert.equal(app.run('lookups'),0);
+    assert.match(app.element('#player-frame').innerHTML,/aniembed\.se\/e\/101166\/1\?.*t=190/);
+});
+
+test('DanMachi falls back after five seconds and retries AniEmbed on the next mount after ten minutes', async () => {
+    const app = await animeMoviePlayer();
+    const frame = app.element('#player-frame');
+    assert.equal(app.element('#playback-provider').textContent,'Playback provided by AniEmbed.');
+    assert.equal(app.element('#player-insights').hidden,true);
+    assert.match(frame.innerHTML,/https:\/\/aniembed\.se\/e\/101166\/1\?/);
+    const timer = app.timers.get(app.run('sourceSession.animeTimeout'));
+    assert.equal(timer.delay,5000);
+    assert.match(frame.innerHTML,/lang=sub.*hasNext=0.*hasPrev=0/);
+    app.run('let now = Date.now(); Date.now = () => now');
+    timer.callback();
+    assert.equal(app.element('#playback-provider').textContent,'Playback provided by AniSrc.');
+    assert.equal(app.element('#player-insights').hidden,true);
+    assert.match(frame.innerHTML,/https:\/\/anisrc\.ru\/embed\/anime\/101166\/1\?/);
+    assert.doesNotMatch(frame.innerHTML,/cinesrc.st|aniembed.se|lastserver/);
+    assert.match(frame.innerHTML,/autonext=0/);
+    assert.equal(app.timers.has(app.run('sourceSession.animeTimeout')),false);
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
+    assert.equal(app.run('playbackPlaying'),false);
+    app.sendAnime('play');
+    assert.equal(app.run('playbackPlaying'),false);
+    app.run('now += 599999');
+    await app.run('mountPlayer({position:79,duration:4940})');
+    assert.match(frame.innerHTML,/anisrc\.ru.*startAt=79/);
+    assert.equal(app.element('#retry-player').hidden,true);
+    assert.equal(app.run('sourceSession.discoveryTimer'),undefined);
+    assert.equal(app.run('rankedSources().length'),0);
+    app.run('now++');
+    assert.match(frame.innerHTML,/anisrc\.ru/);
+    await app.run('mountPlayer()');
+    assert.match(frame.innerHTML,/aniembed\.se/);
+});
+
+test('only the primary iframe can signal readiness and a later provider error preserves position', async () => {
+    const app = await animeMoviePlayer();
+    const frame = app.element('#player-frame');
+    const timerId = app.run('sourceSession.animeTimeout');
+    const timer = app.timers.get(timerId);
+    app.run("handlePlayerMessage({origin:animeOrigin,source:{},data:{source:'aniembed',version:1,type:'event',name:'ready'}})");
+    app.run("handlePlayerMessage({origin:'https://example.com',source:$('#cinesrc-player').contentWindow,data:{source:'aniembed',version:1,type:'event',name:'error'}})");
+    assert.equal(app.timers.has(timerId),true);
+    app.sendAnime('ready');
+    assert.equal(app.timers.has(timerId),false);
+    timer.callback();
+    assert.match(frame.innerHTML,/aniembed\.se/);
+    app.sendAnime('play');
+    app.sendAnime('progress',{currentTime:123.4,duration:4940});
+    app.sendAnime('error');
+    assert.match(frame.innerHTML,/anisrc\.ru.*autoplay=1.*startAt=123/);
+    assert.equal(app.run('rankedSources().length'),0);
+});
+
+test('switching anime providers preserves the last reported position and ignores unrelated episodes', async () => {
+    const app = await animeMoviePlayer();
+    const button = app.element('#switch-anime-player');
+    const frame = app.element('#player-frame');
+    assert.equal(button.textContent,'Switch to AniSrc');
+    app.sendAnime('play',{currentTime:120,duration:4940});
+    button.listeners.click();
+    assert.match(frame.innerHTML,/anisrc\.ru.*startAt=120/);
+    assert.equal(button.textContent,'Switch to AniEmbed');
+    const report = episode => app.run(`handlePlayerMessage({origin:animeBackupOrigin,source:$('#cinesrc-player').contentWindow,
+        data:{type:'PLAYER_EVENT',data:{player_info:{anilist:'101166',episode:${episode}},player_status:'playing',player_duration:4940,player_progress:25}}})`);
+    report(2);
+    assert.equal(app.run('latestPlaybackTime.position'),120);
+    report(1);
+    assert.equal(app.run('latestPlaybackTime.position'),1235);
+    button.listeners.click();
+    assert.match(frame.innerHTML,/aniembed\.se.*autoplay=1.*t=1235/);
+    assert.equal(app.run('rankedSources().length'),0);
+});
+
+test('closing the anime player cancels fallback without starting a cooldown', async () => {
+    const app = await animeMoviePlayer();
+    const timer = app.timers.get(app.run('sourceSession.animeTimeout'));
+    app.run('closePlayer()');
+    timer.callback();
+    assert.equal(app.element('#player-frame').innerHTML,'');
+    assert.equal(app.run('preferredAnimeOrigin()'), 'https://aniembed.se');
+});
+
+test('AniEmbed owns the opening and ending controls while the catalog advances once on completion', async () => {
+    let introRequests = 0;
+    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2},{number:3}]),
+        async () => {
+            introRequests++;
+            return {ok:true,json:async () => ({status:'missing'})};
+        });
+    await settle();
+    await signInRememberedProfile(app);
+    app.run(`window.location = {origin:'http://127.0.0.1:8000'};
+        titleIndex.get('tv:42').genres = ['Anime'];
+        const originalFetch = fetch;
+        fetch = (url,options) => url.startsWith('/playback/anime/') ? Promise.resolve({ok:true,json:async () => ({id:21676,episode:Number(url.split('/').pop())})}) : originalFetch(url,options)`);
+    await app.run("openPlayer('tv:42')");
+    await settle();
+    const frame = app.element('#player-frame');
+    assert.match(frame.innerHTML,/aniembed\.se.*hasNext=0/);
+    assert.doesNotMatch(frame.innerHTML,/hide=next/);
+    const send = (event,time) => app.run(`handlePlayerMessage({origin:animeOrigin,source:$('#cinesrc-player').contentWindow,
+        data:{source:'aniembed',version:1,type:'event',name:'${event}',data:{currentTime:${time},duration:1400}}})`);
+    const commands = [];
+    app.element('#cinesrc-player').contentWindow.postMessage = (message,origin) => commands.push([message.name,message.data.time,origin]);
+    send('play',55);
+    assert.equal(app.element('#intro-controls').hidden,true);
+    assert.equal(introRequests,0);
+    app.run("document.fullscreenElement = $('#cinesrc-player'); syncFullscreenControls()");
+    send('progress',90);
+    assert.equal(app.element('#intro-controls').hidden,true);
+    assert.deepEqual(commands,[]);
+    send('progress',1389);
+    assert.equal(app.element('#up-next').hidden,true);
+    assert.equal(app.run('playbackEpisode'),1);
+    send('ended',1400);
+    await settle();
+    assert.equal(app.run('playbackEpisode'),2);
+    send('error',0);
+    assert.match(frame.innerHTML,/anisrc\.ru.*autonext=0/);
+    app.run("handlePlayerMessage({origin:animeBackupOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'PLAYER_EVENT',data:{player_info:{anilist:'21676',episode:2},player_status:'playing',player_duration:1400,player_progress:99}}})");
+    assert.equal(app.element('#up-next').hidden,false);
+});
+
+test('anime episodes ignore stale matches and never use CineSrc on mapping failure', async () => {
+    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]));
+    app.run("window.location = {origin:'http://127.0.0.1:8000'}");
+    await settle();
+    await signInRememberedProfile(app);
+    app.run(`titleIndex.get('tv:42').genres = ['Anime'];
+        const originalFetch = fetch;
+        let finishMapping;
+        fetch = url => url === '/playback/anime/tv/42/1/1' ? new Promise(resolve => finishMapping = resolve)
+            : url === '/playback/anime/tv/42/1/2' ? Promise.resolve({ok:false}) : originalFetch(url)`);
+    await app.run("openPlayer('tv:42')");
+    assert.match(app.element('#player-frame').innerHTML,/aria-hidden="true"/);
+    app.run('playSelectedEpisode(2); finishMapping({ok:true,json:async () => ({id:77,episode:1})})');
+    await settle();
+    assert.equal(app.element('#player-frame').innerHTML,'');
+    assert.equal(app.element('#retry-player').hidden,false);
+    app.run('fetch = async () => ({ok:true,json:async () => ({id:78,episode:8})})');
+    await app.element('#retry-player').listeners.click();
+    assert.match(app.element('#player-frame').innerHTML,/aniembed\.se\/e\/78\/8\?/);
+    app.run("handlePlayerMessage({origin:animeOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'aniembed',version:1,type:'event',name:'error'}})");
+    assert.match(app.element('#player-frame').innerHTML,/anisrc\.ru\/embed\/anime\/78\/8/);
+});
+
+test('repeated poor primary measurements shorten silent discovery only with a reliable backup', async () => {
+    const app = await sourcePlayer();
+    app.run("recordSourceScore('nebula',.3); recordSourceScore('nebula',.4); mountPlayer()");
+    assert.equal(app.run('sourceSession.discoveryTimer'),undefined);
+    app.run("recordSourceScore('mist',.98); mountPlayer()");
+    const timer = app.timers.get(app.run('sourceSession.discoveryTimer'));
+    assert.equal(timer.delay,2000);
+    timer.callback();
+    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist/);
+});
+
+test('a CineSrc error during active playback resumes the ranked backup at the latest position', async () => {
+    const app = await sourcePlayer();
+    app.run("recordSourceScore('mist',.98); mountPlayer({position:70,duration:600})");
+    app.send('sourceused',{sourceId:'nebula'});
+    app.send('play');
+    app.send('timeupdate',{currentTime:70});
+    app.send('timeupdate',{currentTime:89},19);
+    app.send('error');
+    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist.*autoplay=true.*t=89/);
+});
 
 test('mobile resume keeps both choices outside the embed and preserves the decision on retry', async () => {
     const app = await sourcePlayer();

@@ -484,7 +484,10 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
  html:has(#player[open]){overflow:hidden}
  .player-title-wrap,.party-meta,.party-quick-chip{overflow-wrap:anywhere}
  .party-drawer,.party-invite-form,.party-invite-form select,.party-quick-chip{min-width:0;max-width:100%}
- #player-frame:not(:empty){width:100%;min-height:200px}
+ #player-frame:not(:empty){width:100%;min-height:0;border-radius:10px}
+ .player-heading h2{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;line-height:1.22}
+ #player .episode-heading{gap:6px 12px}
+ #player .episode-tile{min-height:0;gap:6px;overflow-wrap:anywhere}
  #party-start,.party-drawer-head{display:none}
  .mobile-player-actions,.profile-mobile-actions{display:flex;gap:8px}
  .mobile-player-actions{margin:12px 0}
@@ -574,19 +577,24 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
  #intro-end,#skip-intro{font-size:16px;padding:0 8px}
 }
 @media(orientation:landscape) and (max-height:500px){
- #player,#player:has(#party-drawer:not([hidden])){max-height:92dvh;padding:6px 12px;overflow-y:auto}
+ #player,#player:has(#party-drawer:not([hidden])){max-height:96dvh;padding:4px max(12px,env(safe-area-inset-right)) 10px max(12px,env(safe-area-inset-left));overflow-y:auto}
+ .player-heading .eyebrow{display:none}
+ .player-heading{min-height:44px;margin-bottom:4px}
+ .player-header-actions{flex:none}
+ #player .player-heading h2{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:16px;margin:0}
+ #player .player-stage:has(#player-frame:not(:empty),#resume-choice:not([hidden])){display:flex;flex-direction:column}
+ #player-screen{order:-1;width:100%;max-width:calc((96dvh - 64px) * 16 / 9)}
+ #player-screen:not(:fullscreen):has(#player-frame:not(:empty),#resume-choice:not([hidden])){margin-bottom:8px}
  #player-status:has(.playback-instruction){display:none}
  #player-status{padding:2px 8px;margin-bottom:4px}
- #player-screen{max-width:calc((100dvh - 124px) * 16 / 9)}
- #player-frame:not(:empty){min-height:0}
- .player-heading h2{font-size:18px;margin:0}
 }
 @media(max-width:800px),(max-height:500px),(pointer:coarse) and (max-width:1100px){
  /* Scale the cross-origin controls while keeping the video fitted to its frame. */
  #player-frame{position:relative}
- #player-frame iframe:not(:fullscreen){position:absolute;inset:0;width:125%;height:125%;transform:scale(.8);transform-origin:top left}
+ #player-screen:not(:fullscreen) #player-frame iframe:not(:fullscreen){position:absolute;inset:0;width:calc(100% / var(--player-scale,.8));height:calc(100% / var(--player-scale,.8));transform:scale(var(--player-scale,.8));transform-origin:top left}
+ #player-frame iframe[src^="https://anisrc.ru/"]{--player-scale:.67}
  #resume-choice:not([hidden]){width:100%;min-height:0;aspect-ratio:16/9;gap:10px;font-size:15px}
- #resume-choice button,.mobile-player-actions button{font-size:13px;padding:8px 12px;min-height:40px}
+ #resume-choice button,.mobile-player-actions button,#switch-anime-player{font-size:13px;padding:8px 12px;min-height:44px}
  #intro-end,#skip-intro,#up-next button{font-size:13px;min-height:38px;padding-inline:8px}
  #skip-intro{gap:4px;background:#100d19b3}
  #skip-intro svg{width:14px;height:14px}
@@ -614,7 +622,11 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
 #player-insights svg{flex:none;color:var(--score,#b7accc)}
 #player-source{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--score,#d5cee3)}
 #player-source:empty{display:none}
-#player-insights span:last-child{white-space:nowrap}
+#profile-insights{white-space:nowrap}
+#player-insights span:last-child{flex:none;white-space:nowrap}
+@media(max-width:400px){
+ #player-insights span:last-child{max-width:12ch;white-space:normal;text-wrap:balance}
+}
 [data-rating="Excellent"]{--score:#69dfb0}
 [data-rating="Good"]{--score:#82bcff}
 [data-rating="Fair"]{--score:#f8cc78}
@@ -652,6 +664,10 @@ dialog::backdrop{background:#050408EB;backdrop-filter:none}
 #server-insights #clear-rankings{background:#623248}
 #insights-feedback{font-size:.9em}
 @media(max-width:700px),(max-height:500px){
+ #player .player-info{gap:6px 8px}
+ #player .player-info #player-status{padding:7px 9px;font-size:12px;line-height:1.35}
+ #switch-anime-player{flex:none;white-space:nowrap}
+ #player .player-info:has(#switch-anime-player:not([hidden])) #player-status{padding-inline:0;background:transparent;border:none}
  .player-info:has(#player-insights:not([hidden])) #player-status{display:none}
  #player-insights:not([hidden]){width:100%;justify-content:space-between;gap:6px;padding:0 9px;font-size:13px}
  #player-insights span:last-child{margin-left:auto}

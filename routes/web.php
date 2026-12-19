@@ -31,6 +31,10 @@ Route::withoutMiddleware([
         ->middleware(['throttle:60,1,catalog:', CachePublicResponse::class.':900,60'])->name('catalog');
     Route::get('/releases', [CatalogController::class, 'releases'])
         ->middleware(['throttle:60,1,releases:', CachePublicResponse::class.':1800,300']);
+    Route::get('/playback/anime/{type}/{id}/{season}/{episode}', [PlaybackController::class, 'anime'])
+        ->where('type', 'movie|tv')->where('id', '[1-9][0-9]{0,9}')
+        ->where('season', '[0-9]{1,4}')->where('episode', '[1-9][0-9]{0,3}')
+        ->middleware(['throttle:60,1,anime:', CachePublicResponse::class.':3600,300']);
     Route::get('/playback/{title}', PlaybackController::class)
         ->where('title', '((movie|tv|tvmaze):[1-9][0-9]{0,9}|wiki:[a-f0-9]{24})')
         ->middleware(['throttle:30,1,playback:', CachePublicResponse::class.':3600,300']);

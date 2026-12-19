@@ -12,6 +12,148 @@ use UnexpectedValueException;
 
 class PlaybackController extends Controller
 {
+    public function anime(string $type, string $id, string $season, string $episode): JsonResponse
+    {
+        $movie = $type === 'movie';
+        abort_if((int) $season > 1000 || (int) $episode > 5000 || ($movie && ($season !== '1' || $episode !== '1')), 404);
+        $token = trim((string) config('services.tmdb.token'));
+        try {
+            $title = $this->titleDetails($type, $id, $token);
+            if (! $this->isAnime($title)) {
+                throw new UnexpectedValueException;
+            }
+            $dates = [1 => $title['release_date'] ?? null];
+            if (! $movie) {
+                $dates = array_column($this->seasonDetails($id, $season, $token)['episodes'] ?? [], 'air_date', 'episode_number');
+            }
+            if (empty($dates[(int) $episode])) {
+                throw new UnexpectedValueException;
+            }
+            ksort($dates);
+            $premieres = [];
+            foreach ($dates as $number => $date) {
+                if ($date && $number <= (int) $episode) {
+                    $premieres[$date] ??= $number;
+                }
+            }
+            if (! $movie && (int) $season > 1 && ! empty($title['first_air_date'])) {
+                $previousEpisodes = 0;
+                foreach ($title['seasons'] ?? [] as $part) {
+                    if ($part['season_number'] > 0 && $part['season_number'] < (int) $season) {
+                        $previousEpisodes += $part['episode_count'];
+                    }
+                }
+                if ($previousEpisodes > 0) {
+                    $premieres[$title['first_air_date']] ??= 1 - $previousEpisodes;
+                }
+            }
+            $matches = [];
+            $names = [$title[$movie ? 'title' : 'name'] ?? '', $title[$movie ? 'original_title' : 'original_name'] ?? ''];
+            foreach (array_unique(array_filter($names)) as $name) {
+                foreach ($this->animeCandidates($name, $movie) as $entry) {
+                    $start = $entry['startDate'] ?? [];
+                    if (empty($start['year']) || empty($start['month']) || empty($start['day']) || empty($entry['id'])
+                        || ! $this->matchesAnimeTitle($names, $entry['title'] ?? [], $movie)) {
+                        continue;
+                    }
+                    $premiere = sprintf('%04d-%02d-%02d', $start['year'], $start['month'], $start['day']);
+                    foreach ([0, -1, 1, -2, 2] as $days) {
+                        $date = date('Y-m-d', strtotime($premiere.' '.$days.' days'));
+                        if (! isset($premieres[$date])) {
+                            continue;
+                        }
+                        $number = $premieres[$date];
+                        $offset = (int) $episode - $number + 1;
+                        if ($offset <= ($entry['episodes'] ?? 5000) && ($number > 0 || ! empty($entry['episodes']) || ($entry['status'] ?? '') === 'RELEASING')) {
+                            $matches[$entry['id']] = ['id' => $entry['id'], 'episode' => $offset, 'start' => $number];
+                        }
+                        break;
+                    }
+                }
+                if ($matches) {
+                    break;
+                }
+            }
+            if (! $matches) {
+                throw new UnexpectedValueException;
+            }
+            $latest = max(array_column($matches, 'start'));
+            $matches = array_values(array_filter($matches, fn (array $item): bool => $item['start'] === $latest));
+            if (count($matches) !== 1) {
+                throw new UnexpectedValueException;
+            }
+
+            return response()->json(['id' => $matches[0]['id'], 'episode' => $matches[0]['episode']]);
+        } catch (ConnectionException|RequestException|UnexpectedValueException) {
+            return response()->json(['message' => 'Anime playback unavailable.'], 503);
+        }
+    }
+
+    /**
+     * @param  list<string>  $names
+     * @param  array<string,?string>  $titles
+     */
+    private function matchesAnimeTitle(array $names, array $titles, bool $movie): bool
+    {
+        foreach (array_filter($names) as $name) {
+            $name = mb_strtolower($name);
+            $parts = preg_split('/\s*[:：]\s*/u', $name, 2, PREG_SPLIT_NO_EMPTY);
+            foreach (array_filter($titles) as $title) {
+                $title = mb_strtolower($title);
+                if ($title === $name || (! $movie && str_starts_with($title, $name))) {
+                    return true;
+                }
+                if (! $movie && count($parts) === 2
+                    && preg_split('/\s*[:：]\s*/u', $title, 2) === array_reverse($parts)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /** @return list<array{id:int,title:array<string,?string>,startDate:array<string,?int>,episodes:?int,status:string}> */
+    private function animeCandidates(string $name, bool $movie): array
+    {
+        return Cache::remember('anime.v1.'.hash('sha256', $name.':'.(int) $movie), 86400, function () use ($name, $movie): array {
+            $response = Http::acceptJson()->withOptions(['verify' => config('services.catalog.ca_bundle')])
+                ->connectTimeout(3)->timeout(8)->post('https://graphql.anilist.co', [
+                    'query' => 'query ($name: String!, $formats: [MediaFormat]) {
+                        Page(perPage: 50) { media(search: $name, type: ANIME, format_in: $formats, isAdult: false) {
+                            id title { native english romaji } startDate { year month day } episodes status
+                        } }
+                    }',
+                    'variables' => ['name' => $name, 'formats' => $movie ? ['MOVIE'] : ['TV', 'TV_SHORT', 'ONA', 'OVA', 'SPECIAL']],
+                ])->throw()->json('data.Page.media');
+            if (! is_array($response)) {
+                throw new UnexpectedValueException;
+            }
+
+            return $response;
+        });
+    }
+
+    /** @param array<string,mixed> $title */
+    private function isAnime(array $title): bool
+    {
+        return ($title['original_language'] ?? null) === 'ja' && in_array(16, array_column($title['genres'] ?? [], 'id'), true);
+    }
+
+    /** @return array<string,mixed> */
+    private function titleDetails(string $type, string $id, string $token): array
+    {
+        return Cache::remember('playback.title.'.hash('sha256', $type.':'.$id.$token), 3600,
+            fn (): array => $this->tmdb($type.'/'.$id, $token));
+    }
+
+    /** @return array<string,mixed> */
+    private function seasonDetails(string $series, string $season, string $token): array
+    {
+        return Cache::remember('playback.episodes.v1.'.hash('sha256', $series.':'.$season.$token), 300,
+            fn (): array => $this->tmdb('tv/'.$series.'/season/'.$season, $token));
+    }
+
     public function intro(string $series, string $season, string $episode): JsonResponse
     {
         abort_if((int) $season > 1000 || (int) $episode > 5000, 404);
@@ -74,8 +216,7 @@ class PlaybackController extends Controller
             return response()->json(['message' => 'Episode information is temporarily unavailable.'], 503);
         }
         try {
-            $data = Cache::remember('playback.episodes.v1.'.hash('sha256', $series.':'.$season.$token), 300,
-                fn (): array => $this->tmdb('tv/'.$series.'/season/'.$season, $token));
+            $data = $this->seasonDetails($series, $season, $token);
             if (! is_array($data['episodes'] ?? null) || ! array_is_list($data['episodes'])) {
                 throw new UnexpectedValueException('Missing episodes.');
             }
@@ -115,7 +256,7 @@ class PlaybackController extends Controller
             return response()->json(['message' => 'Playback matching is temporarily unavailable.'], 503);
         }
         try {
-            $data = Cache::remember('playback.v3.'.hash('sha256', $title.$token), 3600, function () use ($provider, $id, $token): array {
+            $data = Cache::remember('playback.v4.'.hash('sha256', $title.$token), 3600, function () use ($provider, $id, $token): array {
                 if ($provider === 'wiki') {
                     $snapshot = DB::table('watchlist_entries')->where('title_key', 'wiki:'.$id)->value('details');
                     $movie = $snapshot ? json_decode($snapshot, true) : null;
@@ -129,7 +270,8 @@ class PlaybackController extends Controller
                         throw new UnexpectedValueException('No unambiguous movie match.');
                     }
 
-                    return ['type' => 'movie', 'id' => (string) $matches[0]['id'], 'seasons' => []];
+                    return ['type' => 'movie', 'id' => (string) $matches[0]['id'], 'seasons' => [],
+                        'anime' => ($matches[0]['original_language'] ?? null) === 'ja' && in_array(16, $matches[0]['genre_ids'] ?? [], true)];
                 }
                 if ($provider === 'tvmaze') {
                     $snapshot = DB::table('watchlist_entries')->where('title_key', 'tvmaze:'.$id)->value('details');
@@ -145,7 +287,7 @@ class PlaybackController extends Controller
                     }
                     $id = (string) $matches[0]['id'];
                 }
-                $show = $this->tmdb('tv/'.$id, $token);
+                $show = $this->titleDetails('tv', $id, $token);
                 if (! is_array($show['seasons'] ?? null)) {
                     throw new UnexpectedValueException('Missing seasons.');
                 }
@@ -159,7 +301,7 @@ class PlaybackController extends Controller
                     throw new UnexpectedValueException('No episodes.');
                 }
 
-                return ['type' => 'tv', 'id' => $id, 'seasons' => $seasons];
+                return ['type' => 'tv', 'id' => $id, 'seasons' => $seasons, 'anime' => $this->isAnime($show)];
             });
 
             return response()->json($data);

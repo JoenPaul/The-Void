@@ -1,4 +1,12 @@
 const playerOrigin = 'https://cinesrc.st';
+const animeOrigin = 'https://aniembed.se';
+const animeBackupOrigin = 'https://anisrc.ru';
+const animeCooldownKey = 'void.aniembed.retryAt';
+const animeProviders = new Map([[animeOrigin,'AniEmbed'],[animeBackupOrigin,'AniSrc']]);
+let selectedAnimeOrigin = null;
+const animeCooldown = 10 * 60 * 1000;
+let animeRetryAt = 0;
+const isAnime = () => playbackData?.anime || isAnimeTitle(playbackTitle);
 const firstServer = 'nebula';
 const minimumBackupScore = .9;
 const sampleSeconds = 15;
@@ -25,6 +33,8 @@ function playerProgressKey() { return playbackProfileId + ':' + playbackTitle.id
 function closePlayer(leaveParty = true) {
     if (document.fullscreenElement === $('#player-screen')) document.exitFullscreen().catch(() => {});
     stopSourceChecks();
+    clearTimeout(sourceSession?.animeTimeout);
+    sourceSession?.mapping?.abort();
     if ($('#server-insights').open) $('#server-insights').close();
     sourceSession = null;
     if (activeParty?.is_host && playbackData && playbackPlaying) pushPartyState(null, false);
@@ -47,7 +57,6 @@ async function openPlayer(id, partyProgress = null) {
     }
     const movie = titleIndex.get(id);
     if (!movie || !activeProfile || !profilesReady) return;
-    $('#player-connection').rel = 'preconnect';
     persistPlaybackProgress(false, true);
     const version = ++playbackVersion;
     playbackController?.abort();
@@ -56,9 +65,13 @@ async function openPlayer(id, partyProgress = null) {
     seasonEpisodes = [];
     playbackController = new AbortController();
     playbackTitle = movie;
+    selectedAnimeOrigin = null;
+    $('#playback-provider').textContent = playbackCredit(movie);
     playbackProfileId = activeProfile.id;
     playbackData = null;
     resetEpisodeControls();
+    $('#player-connection').href = isAnime() ? preferredAnimeOrigin() : playerOrigin;
+    $('#player-connection').rel = 'preconnect';
     sourceSession = null;
     latestPlaybackTime = null;
     playbackPlaying = playbackStarted = playerReady = false;
@@ -316,14 +329,18 @@ function tryRankedBackup(session) {
 }
 function startDiscovery(session) {
     if (!canRetryDiscovery(session) || document.hidden || session.discoveryTimer != null) return;
-    const backup = nextRankedBackup(session);
+    const history = rankedSources();
+    const backup = nextRankedBackup(session, history);
     if (!backup) return;
     const button = $('#try-backup');
     const label = sourceLabel(backup);
     button.textContent = 'Try ' + label.charAt(0).toUpperCase() + label.slice(1);
     button.hidden = false;
     // The embed can silently search several sources before reporting its first selection.
-    session.discoveryTimer = setTimeout(() => tryRankedBackup(session), session.retryCount ? 8000 : 4000);
+    const primary = history.find(item => sameSource(item.id, session.preferred));
+    const consistentlySlow = primary?.checks >= 2 && primary.score < .6 && primary.latest < .6;
+    const delay = session.retryCount ? 8000 : consistentlySlow ? 2000 : 4000;
+    session.discoveryTimer = setTimeout(() => tryRankedBackup(session), delay);
 }
 function beginStartupCheck() {
     const session = sourceSession;
@@ -405,7 +422,7 @@ function renderServerInsights(snapshot) {
     if (!activeProfile) return;
     const {active:history, inactive} = snapshot ?? sourceHistory(activeProfile.id);
     const hasHistory = history.length + inactive.length > 0;
-    const inPlayer = playbackData && playbackProfileId === activeProfile.id;
+    const inPlayer = playbackData && !isAnime() && playbackProfileId === activeProfile.id;
     const current = inPlayer ? sourceSession?.id : null;
     const backup = inPlayer ? nextRankedBackup(sourceSession,history) : rankedBackup(undefined,history);
     const learning = current && (sourceSession.missedChecks >= 4 || !history.some(item => sameSource(item.id,current)));
@@ -552,6 +569,9 @@ function validIntroEnd(seconds) {
     return Number.isInteger(seconds) && seconds >= 30 && seconds <= 180 && seconds % 15 === 0;
 }
 function resetEpisodeControls() {
+    $('#switch-anime-player').hidden = true;
+    clearTimeout(sourceSession?.animeTimeout);
+    sourceSession?.mapping?.abort();
     stopSourceChecks();
     $('#resume-choice').hidden = true;
     $('#player-insights').hidden = true;
@@ -610,14 +630,14 @@ function playerIsFullscreen() {
     const screen = document.fullscreenElement;
     return Boolean(screen && (screen === $('#player-screen') || screen === $('#cinesrc-player')));
 }
-function fullscreenIntro() {
+function activeIntro() {
     const intro = sourceSession?.intro;
     if (intro?.status === 'timed' && Number.isFinite(intro.start) && Number.isFinite(intro.end)
         && intro.start >= 0 && latestPlaybackTime?.position >= intro.start && latestPlaybackTime.position < intro.end
         && intro.end < latestPlaybackTime.duration && playerIsFullscreen()) return intro;
 }
 function updateEpisodeControls() {
-    const next = nextEpisodeTarget();
+    const next = sourceSession?.origin === animeOrigin ? null : nextEpisodeTarget();
     const prompt = $('#up-next');
     if (prompt.hidden !== !next) prompt.hidden = !next;
     if (next) {
@@ -625,7 +645,11 @@ function updateEpisodeControls() {
         if ($('#play-next').textContent !== text) $('#play-next').textContent = text;
     }
     const controls = $('#intro-controls');
-    const timed = fullscreenIntro();
+    if (isAnime()) {
+        controls.hidden = true;
+        return;
+    }
+    const timed = activeIntro();
     const fallback = sourceSession?.intro?.status === 'missing' && latestPlaybackTime?.position < 180;
     const target = timed?.end ?? (fallback ? Number($('#intro-end').value) : 0);
     const visible = !next && playbackData?.type === 'tv' && playbackStarted && latestPlaybackTime
@@ -644,16 +668,91 @@ function chooseResume(restart) {
 }
 $('#resume-continue').addEventListener('click', () => chooseResume(false));
 $('#resume-restart').addEventListener('click', () => chooseResume(true));
+function preferredAnimeOrigin() {
+    if (selectedAnimeOrigin) return selectedAnimeOrigin;
+    const now = Date.now();
+    const retryAt = read(animeCooldownKey, animeRetryAt);
+    return Number.isSafeInteger(retryAt) && retryAt > now && retryAt <= now + animeCooldown ? animeBackupOrigin : animeOrigin;
+}
+function useAnimeBackup(session) {
+    if (session !== sourceSession || session.origin !== animeOrigin || session.mapping.signal.aborted) return;
+    clearTimeout(session.animeTimeout);
+    selectedAnimeOrigin = null;
+    animeRetryAt = Date.now() + animeCooldown;
+    write(animeCooldownKey, animeRetryAt);
+    insertAnimePlayer(session, animeBackupOrigin, playbackPlaying || session.autoplay,
+        Math.floor(latestPlaybackTime?.position ?? session.position));
+}
+function insertAnimePlayer(session, origin, autoplay, position) {
+    clearTimeout(session.animeTimeout);
+    session.origin = origin;
+    const primary = origin === animeOrigin;
+    const url = new URL(origin + (primary ? '/e/' : '/embed/anime/') + session.match.id + '/' + session.match.episode);
+    const play = autoplay ? '1' : '0';
+    url.search = new URLSearchParams(primary
+        ? {lang:'sub',autoplay:play,t:String(position),hasNext:'0',hasPrev:'0'}
+        : {theme:'royal',autoplay:play,autonext:'0',startAt:String(position)});
+    playbackPlaying = playbackStarted = playerReady = false;
+    $('#up-next').hidden = true;
+    $('#intro-controls').hidden = true;
+    insertPlayer(url);
+    const button = $('#switch-anime-player');
+    button.textContent = primary ? 'Switch to AniSrc' : 'Switch to AniEmbed';
+    button.hidden = false;
+    if (primary) {
+        session.animeTimeout = setTimeout(() => {
+            if (!playerReady && !playbackStarted) useAnimeBackup(session);
+        }, 5000);
+    }
+}
+$('#switch-anime-player').addEventListener('click', () => {
+    if (!isAnime() || !sourceSession?.match || sourceSession.mapping.signal.aborted) return;
+    selectedAnimeOrigin = sourceSession.origin === animeOrigin ? animeBackupOrigin : animeOrigin;
+    const position = Math.floor(latestPlaybackTime?.position ?? sourceSession.position);
+    insertAnimePlayer(sourceSession, selectedAnimeOrigin, playbackPlaying, position);
+});
+function animeUnavailable(session) {
+    if (session !== sourceSession || !playbackData) return;
+    clearTimeout(session.animeTimeout);
+    session.mapping?.abort();
+    $('#player-frame').innerHTML = '';
+    $('#player-status').textContent = 'Anime playback unavailable. Please try again.';
+    $('#retry-player').hidden = false;
+}
+async function mountAnime(session, autoplay, position) {
+    const series = playbackData.type === 'tv';
+    const path = [playbackData.type, playbackData.id, series ? playbackSeason : 1, series ? playbackEpisode : 1].join('/');
+    session.mapping = new AbortController();
+    session.animeTimeout = setTimeout(() => animeUnavailable(session), 15000);
+    $('#player-frame').innerHTML = '<div aria-hidden="true"></div>';
+    $('#player-status').textContent = 'Preparing your player…';
+    try {
+        let match = playbackData.animeMapping?.path === path ? playbackData.animeMapping.match : null;
+        if (!match) {
+            const response = await fetch('/playback/anime/' + path, {headers:{Accept:'application/json'},signal:session.mapping.signal});
+            if (!response.ok) throw new Error('Anime unavailable');
+            match = await response.json();
+            if (session !== sourceSession || session.mapping.signal.aborted) return;
+            if (!Number.isSafeInteger(match.id) || match.id < 1 || !Number.isSafeInteger(match.episode) || match.episode < 1) throw new Error('Invalid anime mapping');
+            playbackData.animeMapping = {path,match};
+        }
+        clearTimeout(session.animeTimeout);
+        Object.assign(session, {match,autoplay,position});
+        insertAnimePlayer(session, preferredAnimeOrigin(), autoplay, position);
+    } catch (error) {
+        if (error.name !== 'AbortError') animeUnavailable(session);
+    }
+}
 function mountPlayer(progress, retry = null, resumeChosen = false) {
     if (!playbackData) return;
     if (playbackData.type === 'tv') {
         playbackSeason = Number($('#player-season').value);
         if (!selectedSeason() || !seasonEpisodes.some(episode => episode.number === playbackEpisode)) return;
     }
-    const url = new URL(playerOrigin + '/embed/' + playbackData.type + '/' + playbackData.id);
     resetEpisodeControls();
+    $('#retry-player').hidden = true;
     const previous = retry ? sourceSession : null;
-    const preferred = retry ? retry.backup : firstServer;
+    const preferred = isAnime() ? null : retry ? retry.backup : firstServer;
     sourceSession = newSourceSession(preferred, progress);
     sourceSession.introStatus = previous?.introStatus;
     sourceSession.retryCount = previous ? previous.retryCount + 1 : 0;
@@ -661,29 +760,11 @@ function mountPlayer(progress, retry = null, resumeChosen = false) {
     if (previous?.id) sourceSession.attempted.add(previous.id.toLowerCase());
     if (preferred) sourceSession.attempted.add(preferred.toLowerCase());
     sourceSession.resume = Boolean(resumeChosen || retry?.resume || previous?.resume);
-    if (preferred) {
-        url.searchParams.set('prioritize', 'true');
-        url.searchParams.set('lastserver', preferred);
-    }
-    url.searchParams.set('color', '#9959ff');
     const isGuest = Boolean(activeParty && !activeParty.is_host);
     playerPartyCode = isGuest ? activeParty.code : null;
     const advance = sourceSession.resume || (playbackData.type === 'tv' && progress?.autoplay === true);
-    url.searchParams.set('autoplay', String(isGuest ? activeParty.is_playing : advance));
-    if (isGuest || advance) url.searchParams.set('continueprompt', 'false');
-    url.searchParams.set('autonext', 'false');
-    url.searchParams.set('back', 'close');
-    if (playbackData.type === 'tv') {
-        // Keep the provider's timed Skip Intro button so viewers can choose.
-        url.searchParams.set('autoskip', 'false');
-        const introEnd = read(introPreferenceKey(), 90);
-        $('#intro-end').value = String(validIntroEnd(introEnd) ? introEnd : 90);
-        url.searchParams.set('s', String(playbackSeason));
-        url.searchParams.set('e', String(playbackEpisode));
-    }
     const sameEpisode = playbackData.type === 'movie' || (progress?.season === playbackSeason && progress?.episode === playbackEpisode);
     const startPosition = sameEpisode && Number.isFinite(progress?.position) && progress.position >= 0 && progress.position < 604800 ? Math.floor(progress.position) : 0;
-    if (isGuest || startPosition > 10) url.searchParams.set('t', String(startPosition));
     latestPlaybackTime = sameEpisode && Number.isFinite(progress?.position) && progress.position > 0 ? {position:Math.floor(progress.position), duration:progress.duration || 0} : null;
     lastProgressWrite = 0;
     playbackStarted = false;
@@ -703,18 +784,69 @@ function mountPlayer(progress, retry = null, resumeChosen = false) {
         renderPartyBar();
         return;
     }
-    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
-    if (isGuest) $('#player-status').textContent = `Following ${activeParty.host_name}’s watch party.`;
-    else if (retry?.backup) $('#player-status').textContent = 'Requesting ' + sourceLabel(retry.backup) + ' · Press play if prompted.';
-    else $('#player-status').innerHTML = '<span class="playback-instruction">Press play in the player. If a source fails, try another server inside the player.</span>';
+    const autoplay = isGuest ? activeParty.is_playing : advance;
+    if (isAnime()) return mountAnime(sourceSession, autoplay, startPosition);
+    const url = new URL(playerOrigin + '/embed/' + playbackData.type + '/' + playbackData.id);
+    if (preferred) {
+        url.searchParams.set('prioritize', 'true');
+        url.searchParams.set('lastserver', preferred);
+    }
+    url.searchParams.set('color', '#9959ff');
+    url.searchParams.set('autoplay', String(autoplay));
+    if (isGuest || advance) url.searchParams.set('continueprompt', 'false');
+    url.searchParams.set('autonext', 'false');
+    url.searchParams.set('back', 'close');
+    if (playbackData.type === 'tv') {
+        url.searchParams.set('autoskip', 'false');
+        const introEnd = read(introPreferenceKey(), 90);
+        $('#intro-end').value = String(validIntroEnd(introEnd) ? introEnd : 90);
+        url.searchParams.set('s', String(playbackSeason));
+        url.searchParams.set('e', String(playbackEpisode));
+    }
+    if (isGuest || startPosition > 10 || (retry && startPosition)) url.searchParams.set('t', String(startPosition));
+    insertPlayer(url, retry);
     startDiscovery(sourceSession);
     checkIntroMetadata();
+}
+function insertPlayer(url, retry = null) {
+    const provider = animeProviders.get(url.origin) ?? 'CineSrc';
+    $('#playback-provider').textContent = 'Playback provided by ' + provider + '.';
+    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
+    if (activeParty && !activeParty.is_host) $('#player-status').textContent = `Following ${activeParty.host_name}’s watch party.`;
+    else if (isAnime()) $('#player-status').textContent = 'Press play in ' + provider + ' to start.';
+    else if (retry?.backup) $('#player-status').textContent = 'Requesting ' + sourceLabel(retry.backup) + ' · Press play if prompted.';
+    else $('#player-status').innerHTML = '<span class="playback-instruction">Press play in the player. If a source fails, try another server inside the player.</span>';
     renderPartyBar();
 }
 function handlePlayerMessage(event) {
     const iframe = $('#cinesrc-player');
-    if (!playbackData || event.origin !== playerOrigin || !iframe || event.source !== iframe.contentWindow || !event.data || typeof event.data !== 'object') return;
+    if (!playbackData || !iframe || event.source !== iframe.contentWindow || !event.data || typeof event.data !== 'object') return;
     const data = event.data;
+    if (isAnime()) {
+        if (!sourceSession?.match || event.origin !== sourceSession.origin) return;
+        if (event.origin === animeBackupOrigin) {
+            if (data.type !== 'PLAYER_EVENT') return;
+            const {player_info:info,player_status:status,player_progress:percent,player_duration:duration} = data.data ?? {};
+            if (Number(info?.anilist) !== sourceSession.match.id || Number(info?.episode) !== sourceSession.match.episode) return;
+            const type = {playing:playbackPlaying ? 'timeupdate' : 'play',paused:'pause',completed:'ended',seeked:'seeked'}[status];
+            if (typeof type !== 'string' || !Number.isFinite(percent) || percent < 0 || percent > 100 || !Number.isFinite(duration)) return;
+            return handlePlaybackEvent(type, {currentTime:duration * percent / 100,duration});
+        }
+        if (event.origin !== animeOrigin || data.source !== 'aniembed' || data.version !== 1 || data.type !== 'event') return;
+        if (data.name === 'error') return useAnimeBackup(sourceSession);
+        const type = {ready:'loadedmetadata',play:'play',progress:'timeupdate',pause:'pause',ended:'ended',seeked:'seeked'}[data.name];
+        if (typeof type !== 'string') return;
+        if (['ready','play','progress'].includes(data.name)) {
+            clearTimeout(sourceSession.animeTimeout);
+            if (!playerReady && selectedAnimeOrigin === animeOrigin) {
+                animeRetryAt = 0;
+                write(animeCooldownKey, 0);
+            }
+            playerReady = true;
+        }
+        return handlePlaybackEvent(type, data.data ?? {});
+    }
+    if (event.origin !== playerOrigin) return;
     if (data.type === 'cinesrc:close') { closePlayer(); return; }
     const firstAttempt = !activeParty && !playbackStarted && sourceSession?.preferred === firstServer && !sourceSession.switched;
     if (sourceSession?.discoveryTimer != null && (['cinesrc:ready','cinesrc:loadedmetadata','cinesrc:play','cinesrc:pause','cinesrc:seeking'].includes(data.type)
@@ -735,16 +867,18 @@ function handlePlayerMessage(event) {
         }
     }
     if (data.type === 'cinesrc:error') {
+        const recover = sourceSession?.started && playbackPlaying && latestPlaybackTime && !sourceSession.seeking;
+        const backup = !document.hidden && (!sourceSession?.started || recover) && nextRankedBackup(sourceSession);
+        const progress = recover ? {...latestPlaybackTime,season:playbackSeason,episode:playbackEpisode} : sourceSession?.progress;
         resetEpisodeControls();
-        const backup = !sourceSession?.started && !document.hidden && nextRankedBackup(sourceSession);
         const failed = sourceSession?.id;
         if (failed) {
             sourceSession.attempted?.add(failed.toLowerCase());
             sourceSession.id = null;
             updateSourceIndicator();
         }
-        if (backup || firstAttempt) {
-            mountPlayer(sourceSession.progress, {backup, resume:playbackPlaying});
+        if (backup || (firstAttempt && !document.hidden)) {
+            mountPlayer(progress, {backup, resume:playbackPlaying});
             return;
         }
         $('#player-status').textContent = 'The provider couldn’t play this source. Try another server inside the player.';
@@ -780,37 +914,44 @@ function handlePlayerMessage(event) {
         if (activeParty?.is_host) pushPartyState(data.time);
         return;
     }
+    if (typeof data.type === 'string' && data.type.startsWith('cinesrc:')) {
+        handlePlaybackEvent(data.type.slice(8), data);
+    }
+}
+function handlePlaybackEvent(type, data) {
     if (Number.isFinite(data.currentTime) && Number.isFinite(data.duration) && data.duration > 0 && data.duration < 604800 && data.currentTime >= 0 && data.currentTime <= data.duration + 1) {
         latestPlaybackTime = {position:data.currentTime, duration:data.duration};
     }
-    if (data.type === 'cinesrc:loadedmetadata') {
+    if (type === 'loadedmetadata') {
         playerReady = true;
         syncGuestPlayback(true);
     }
-    if (data.type === 'cinesrc:play') {
+    if (type === 'play') {
         playbackStarted = true;
         playbackPlaying = true;
-        scheduleSourceCheck();
-        $('#player-insights').hidden = false;
-        updateSourceIndicator();
-        $('#player-status').textContent = 'Now playing · CineSrc';
+        if (!isAnime()) {
+            scheduleSourceCheck();
+            $('#player-insights').hidden = false;
+            updateSourceIndicator();
+        }
+        $('#player-status').textContent = 'Now playing · ' + (animeProviders.get(sourceSession?.origin) ?? 'CineSrc');
         if (activeParty?.is_host) pushPartyState();
     }
-    if (data.type === 'cinesrc:pause' || data.type === 'cinesrc:ended') {
+    if (type === 'pause' || type === 'ended') {
         stopSourceChecks();
         playbackPlaying = false;
         if (activeParty?.is_host) pushPartyState();
     }
-    if (playbackData.type === 'tv' && ['cinesrc:play','cinesrc:timeupdate','cinesrc:seeked'].includes(data.type)) {
+    if (playbackData.type === 'tv' && ['play','timeupdate','seeked'].includes(type)) {
         updateEpisodeControls();
     }
     if (activeParty && !activeParty.is_host) return;
-    if (!latestPlaybackTime || !['cinesrc:timeupdate','cinesrc:pause','cinesrc:seeked','cinesrc:ended'].includes(data.type)) return;
-    if (activeParty?.is_host && data.type === 'cinesrc:seeked') pushPartyState();
-    if (data.type === 'cinesrc:timeupdate' && Date.now() - lastProgressWrite < 10000) return;
-    persistPlaybackProgress(data.type === 'cinesrc:ended', data.type !== 'cinesrc:timeupdate');
-    if (data.type === 'cinesrc:ended') playNextEpisode();
-    if (activeParty?.is_host && data.type === 'cinesrc:timeupdate') {
+    if (!latestPlaybackTime || !['timeupdate','pause','seeked','ended'].includes(type)) return;
+    if (activeParty?.is_host && type === 'seeked') pushPartyState();
+    if (type === 'timeupdate' && Date.now() - lastProgressWrite < 10000) return;
+    persistPlaybackProgress(type === 'ended', type !== 'timeupdate');
+    if (type === 'ended' && playbackData.type === 'tv') playNextEpisode();
+    if (activeParty?.is_host && type === 'timeupdate') {
         pushPartyState();
     }
 }
@@ -1171,11 +1312,10 @@ function syncGuestPlayback(force = false) {
     const iframe = $('#cinesrc-player');
     if (!iframe) return;
     const position = guestPartyProgress(activeParty).position;
-    const send = (command, args = []) => iframe.contentWindow.postMessage({type:'cinesrc:command', command, args}, playerOrigin);
     const drift = Math.abs((latestPlaybackTime?.position ?? 0) - position);
-    if (!activeParty.is_playing && (playbackPlaying || force)) send('pause');
-    if (force || drift > (activeParty.is_playing ? 3 : 1)) send('seek', [position]);
-    if (activeParty.is_playing && !playbackPlaying) send('play');
+    if (!activeParty.is_playing && (playbackPlaying || force)) sendPlayerCommand('pause');
+    if (force || drift > (activeParty.is_playing ? 3 : 1)) sendPlayerCommand('seek', [position]);
+    if (activeParty.is_playing && !playbackPlaying) sendPlayerCommand('play');
 }
 async function applyPartyToPlayer(party, forceSync = false) {
     if (!party?.title || typeof party.title.id !== 'string') return;
@@ -1330,7 +1470,13 @@ $('#player-season').addEventListener('change', () => {
     loadSeasonEpisodes();
 });
 $('#retry-episodes').addEventListener('click', () => activeParty && !activeParty.is_host ? pollWatchParty(true) : loadSeasonEpisodes(null, false, playbackEpisode > 0));
-$('#retry-player').addEventListener('click', () => activeParty && !activeParty.is_host ? pollWatchParty(true) : openPlayer(playbackTitle.id));
+$('#retry-player').addEventListener('click', () => {
+    if (isAnime() && playbackData && sourceSession) {
+        const position = latestPlaybackTime ? {...latestPlaybackTime,season:playbackSeason,episode:playbackEpisode} : sourceSession.progress;
+        return mountPlayer(activeParty && !activeParty.is_host ? guestPartyProgress(activeParty) : position, null, true);
+    }
+    return activeParty && !activeParty.is_host ? pollWatchParty(true) : openPlayer(playbackTitle.id);
+});
 $('#party-start').addEventListener('click', startWatchParty);
 $('#mobile-party-start').addEventListener('click', startWatchParty);
 $('#try-backup').addEventListener('click', () => tryRankedBackup(sourceSession));
@@ -1362,9 +1508,9 @@ $('#clear-rankings').addEventListener('click', () => {
             sourceSession.start = null;
             sourceSession.measured.clear();
         }
-        $('#insights-feedback').textContent = 'Rankings cleared.';
+        $('#insights-feedback').textContent = 'CineSrc rankings cleared.';
     } catch {
-        $('#insights-feedback').textContent = 'Couldn’t clear rankings. Check browser storage.';
+        $('#insights-feedback').textContent = 'Couldn’t clear CineSrc rankings. Check browser storage.';
     }
     $('#confirm-rankings').hidden = true;
     updateSourceIndicator();
@@ -1381,13 +1527,23 @@ $('#intro-end').addEventListener('change', () => {
     write(introPreferenceKey(), target);
     updateEpisodeControls();
 });
+function sendPlayerCommand(command, args = []) {
+    const frame = $('#cinesrc-player')?.contentWindow;
+    if (!frame) return;
+    if (!isAnime()) {
+        frame.postMessage({type:'cinesrc:command',command,args},playerOrigin);
+    } else if (sourceSession?.origin === animeOrigin) {
+        frame.postMessage({source:'aniembed',version:1,type:'command',name:command,requestId:crypto.randomUUID(),
+            data:command === 'seek' ? {time:args[0]} : {}},animeOrigin);
+    }
+}
 $('#skip-intro').addEventListener('click', () => {
     updateEpisodeControls();
     if ($('#intro-controls').hidden || $('#skip-intro').disabled) return;
-    const target = fullscreenIntro()?.end ?? Number($('#intro-end').value);
+    const target = activeIntro()?.end ?? Number($('#intro-end').value);
     const iframe = $('#cinesrc-player');
     if (!iframe?.contentWindow) return;
-    iframe.contentWindow.postMessage({type:'cinesrc:command', command:'seek', args:[target]}, playerOrigin);
+    sendPlayerCommand('seek',[target]);
     if (sourceSession) sourceSession.start = null;
     iframe.focus();
 });

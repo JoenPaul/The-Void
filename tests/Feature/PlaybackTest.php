@@ -87,7 +87,91 @@ class PlaybackTest extends TestCase
         $this->getJson('/playback/tvmaze:42')->assertOk();
         Http::assertSentCount(2);
         $this->getJson('/playback/tv:99')->assertOk()->assertJsonPath('id', '99');
+        Http::assertSentCount(2);
+    }
+
+    public function test_anime_series_matches_a_reversed_subtitle_without_confusing_related_shows(): void
+    {
+        $name = 'Is It Wrong to Try to Pick Up Girls in a Dungeon? On the Side';
+        $entry = ['startDate' => ['year' => 2017, 'month' => 4, 'day' => 15], 'episodes' => 12];
+        Http::fake([
+            'api.themoviedb.org/3/tv/70590' => Http::response([
+                'name' => $name.': Sword Oratoria', 'original_language' => 'ja', 'genres' => [['id' => 16]],
+            ]),
+            'api.themoviedb.org/3/tv/70590/season/1' => Http::response(['episodes' => [
+                ['episode_number' => 1, 'air_date' => '2017-04-15'],
+                ['episode_number' => 12, 'air_date' => '2017-07-01'],
+            ]]),
+            'graphql.anilist.co' => Http::response(['data' => ['Page' => ['media' => [
+                ['id' => 1, 'title' => ['english' => $name]] + $entry,
+                ['id' => 2, 'title' => ['english' => 'Another story: '.$name]] + $entry,
+                ['id' => 21676, 'title' => ['english' => 'Sword Oratoria: Is it Wrong to Try to Pick Up Girls in a Dungeon? On the Side']] + $entry,
+            ]]]]),
+        ]);
+
+        foreach ([1, 12] as $episode) {
+            $this->getJson('/playback/anime/tv/70590/1/'.$episode)->assertOk()->assertExactJson(['id' => 21676, 'episode' => $episode]);
+        }
+    }
+
+    public function test_anime_episode_mapping_resets_at_a_split_season_and_reuses_metadata(): void
+    {
+        Http::fake([
+            'api.themoviedb.org/3/tv/42' => Http::response([
+                'name' => 'Orbit', 'original_language' => 'ja', 'genres' => [['id' => 16]],
+                'seasons' => [['season_number' => 2, 'episode_count' => 24]],
+            ]),
+            'api.themoviedb.org/3/tv/42/season/2' => Http::response(['episodes' => [
+                ['episode_number' => 1, 'air_date' => '2024-01-05'],
+                ['episode_number' => 13, 'air_date' => '2024-07-05'],
+                ['episode_number' => 14, 'air_date' => '2024-07-12'],
+            ]]),
+            'graphql.anilist.co' => Http::response(['data' => ['Page' => ['media' => [
+                ['id' => 75, 'title' => ['english' => 'Orbit 2'], 'startDate' => ['year' => 2024, 'month' => 1, 'day' => 5], 'episodes' => 12],
+                ['id' => 89, 'title' => ['english' => 'Orbit 2 Part 2'], 'startDate' => ['year' => 2024, 'month' => 7, 'day' => 6], 'episodes' => 12],
+            ]]]]),
+        ]);
+
+        $this->getJson('/playback/tv:42')->assertOk()->assertJsonPath('anime', true);
+        $this->getJson('/playback/tv/42/season/2')->assertOk();
+        $this->getJson('/playback/anime/tv/42/2/14')->assertExactJson(['id' => 89, 'episode' => 2]);
+        $this->getJson('/playback/anime/tv/42/2/1')->assertExactJson(['id' => 75, 'episode' => 1]);
+        $this->getJson('/playback/anime/tv/42/2/20')->assertStatus(503);
         Http::assertSentCount(3);
+    }
+
+    public function test_continuous_anime_numbering_excludes_tmdb_specials(): void
+    {
+        Http::fake([
+            'api.themoviedb.org/3/tv/42' => Http::response([
+                'name' => 'Orbit', 'original_language' => 'ja', 'genres' => [['id' => 16]],
+                'first_air_date' => '2023-01-01',
+                'seasons' => [['season_number' => 0, 'episode_count' => 3], ['season_number' => 1, 'episode_count' => 24]],
+            ]),
+            'api.themoviedb.org/3/tv/42/season/2' => Http::response(['episodes' => [
+                ['episode_number' => 1, 'air_date' => '2024-01-05'],
+            ]]),
+            'graphql.anilist.co' => Http::response(['data' => ['Page' => ['media' => [
+                ['id' => 75, 'title' => ['english' => 'Orbit'], 'startDate' => ['year' => 2023, 'month' => 1, 'day' => 1], 'episodes' => 50],
+            ]]]]),
+        ]);
+        $this->getJson('/playback/anime/tv/42/2/1')->assertExactJson(['id' => 75, 'episode' => 25]);
+    }
+
+    public function test_anime_movies_require_one_matching_premiere(): void
+    {
+        $movie = ['title' => 'Orbit', 'original_language' => 'ja', 'genres' => [['id' => 16]], 'release_date' => '2024-01-05'];
+        $entry = ['title' => ['english' => 'Orbit'], 'startDate' => ['year' => 2024, 'month' => 1, 'day' => 5]];
+        Http::fake([
+            'api.themoviedb.org/3/movie/42' => Http::response($movie),
+            'graphql.anilist.co' => Http::sequence()
+                ->push(['data' => ['Page' => ['media' => [['id' => 75] + $entry]]]])
+                ->push(['data' => ['Page' => ['media' => [['id' => 75] + $entry, ['id' => 99] + $entry]]]]),
+        ]);
+        $this->getJson('/playback/anime/movie/42/1/1')->assertExactJson(['id' => 75, 'episode' => 1]);
+        Cache::flush();
+        $this->getJson('/playback/anime/movie/42/1/1')->assertStatus(503);
+        $this->getJson('/playback/anime/movie/42/1/2')->assertNotFound();
     }
 
     public function test_saved_wikipedia_movies_match_without_the_imported_catalog_table(): void

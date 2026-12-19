@@ -53,7 +53,7 @@
                     </form>
                 </section>
             </div>
-            <div class="profile-menu-wrap"><button id="switch-profile" class="profile-switch" aria-label="Profile menu" aria-expanded="false" aria-controls="profile-menu"><span id="profile-avatar">J</span><span id="profile-name">Profile</span><span>⌄</span></button><div id="profile-menu" hidden><button id="profile-insights" aria-haspopup="dialog">Server Insights</button><button id="profile-settings">Settings</button><button id="profile-signout">Sign out</button></div></div>
+            <div class="profile-menu-wrap"><button id="switch-profile" class="profile-switch" aria-label="Profile menu" aria-expanded="false" aria-controls="profile-menu"><span id="profile-avatar">J</span><span id="profile-name">Profile</span><span>⌄</span></button><div id="profile-menu" hidden><button id="profile-insights" aria-haspopup="dialog">CineSrc Server Insights</button><button id="profile-settings">Settings</button><button id="profile-signout">Sign out</button></div></div>
         </div>
     </header>
     <main id="browse">
@@ -93,7 +93,7 @@
             <div class="load-more"><button id="load-more" class="secondary" hidden>Explore more titles ↓</button></div>
         </section>
     </main>
-    <footer><a class="brand" href="/">THE VOID<span class="brand-dot">.</span></a><span>A place to get lost in a good story.</span><small id="catalog-source">Catalog by TMDB · Player by CineSrc</small><details class="credits"><summary>Credits</summary><a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="The Movie Database (TMDB)" width="90" loading="lazy"></a><p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p>Older saved titles retain their original source links. Previously imported Wikipedia descriptions and TVmaze metadata remain attributed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA</a>.</p></details></footer>
+    <footer><a class="brand" href="/">THE VOID<span class="brand-dot">.</span></a><span>A place to get lost in a good story.</span><small id="catalog-source">Catalog by TMDB · Players by CineSrc, AniEmbed and AniSrc</small><details class="credits"><summary>Credits</summary><a href="https://www.themoviedb.org" target="_blank" rel="noopener noreferrer"><img src="https://www.themoviedb.org/assets/v4/logos/v2/blue_short-8e7b30f73a4020692ccca9c88bafe5dcb6f8a62a4c6bc55cd9ba82bb2cd95f6c.svg" alt="The Movie Database (TMDB)" width="90" loading="lazy"></a><p>This product uses the TMDB API but is not endorsed or certified by TMDB.</p><p>Older saved titles retain their original source links. Previously imported Wikipedia descriptions and TVmaze metadata remain attributed under <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener noreferrer">CC BY-SA</a>.</p></details></footer>
     <dialog id="profiles" aria-labelledby="profiles-title">
         <div class="profile-screen">
             <a class="brand" href="/"><span class="brand-icon">V</span> THE VOID<span class="brand-dot">.</span></a>
@@ -205,9 +205,10 @@
                 <div class="player-info">
                     <p id="player-status" role="status"></p>
                     <button type="button" id="try-backup" class="secondary" hidden></button>
+                    <button type="button" id="switch-anime-player" class="secondary" hidden></button>
                     <button type="button" id="player-insights" aria-haspopup="dialog" hidden>
                         <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 16v-2m5 2V10m5 6V6m5 10V2"/></svg>
-                        <span id="player-source"></span><span>Server Insights</span>
+                        <span id="player-source"></span><span>CineSrc Server Insights</span>
                     </button>
                 </div>
                 <div id="player-screen">
@@ -253,7 +254,7 @@
                     <div id="episode-tiles" class="episode-tiles" aria-busy="false"></div>
                     <p id="episode-message" role="status"></p><button id="retry-episodes" class="secondary" hidden>Retry episodes</button>
                 </section>
-                <p class="playback-note">Playback provided by CineSrc. Availability and ads are controlled by the provider.</p>
+                <p class="playback-note"><span id="playback-provider"></span> Availability and ads are controlled by the provider.</p>
                 <button id="retry-player" class="secondary" hidden>Try again</button>
             </div>
             <aside id="party-drawer" class="party-drawer" aria-label="Watch party participants" hidden>
@@ -272,19 +273,19 @@
     </dialog>
     <dialog id="server-insights" aria-labelledby="insights-title">
         <div class="insights-heading">
-            <div><p id="insights-profile"></p><h2 id="insights-title">Server Insights</h2></div>
-            <button type="button" id="close-insights" aria-label="Close server insights" autofocus>×</button>
+            <div><p id="insights-profile"></p><h2 id="insights-title">CineSrc Server Insights</h2></div>
+            <button type="button" id="close-insights" aria-label="Close CineSrc server insights" autofocus>×</button>
         </div>
-        <p class="insights-note">Scores track playback smoothness for this profile on this browser. Each 15-second check updates the score, giving recent playback more weight. After Nebula, the player can try two backups scoring at least 90%. Servers go inactive after 7 days without a check.</p>
+        <p class="insights-note">Only CineSrc servers are ranked. Playback on AniEmbed and AniSrc doesn’t affect these scores. Each 15-second check measures smoothness for this profile on this browser. Recent checks count more. CineSrc tries Nebula first, then up to two backups rated 90% or higher. Servers become inactive after 7 days without a check.</p>
         <p id="insights-summary"></p>
-        <div id="source-rankings" tabindex="0" role="region" aria-label="Server rankings"></div>
-        <p id="insights-empty">Play a title to start ranking servers. The first score needs about 15 seconds of playback with this tab visible.</p>
+        <div id="source-rankings" tabindex="0" role="region" aria-label="CineSrc server rankings"></div>
+        <p id="insights-empty">Play a movie or series on CineSrc to start ranking servers. The first score needs about 15 seconds of playback with this tab visible.</p>
         <div class="insights-footer">
-            <button type="button" id="reset-rankings">Reset rankings</button>
+            <button type="button" id="reset-rankings">Reset CineSrc rankings</button>
             <div id="confirm-rankings" hidden>
-                <p>Clear this profile’s active and inactive server history on this browser?</p>
+                <p>Clear this profile’s active and inactive CineSrc server history on this browser?</p>
                 <button type="button" id="keep-rankings">Cancel</button>
-                <button type="button" id="clear-rankings">Clear scores</button>
+                <button type="button" id="clear-rankings">Clear CineSrc scores</button>
             </div>
             <span id="insights-feedback" role="status"></span>
         </div>

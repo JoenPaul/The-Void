@@ -620,7 +620,6 @@ function render() {
         : requestFailed ? (catalogMode === 'tmdb' ? 'Couldn’t load more titles. Your current collection is still here.' : 'TMDB is temporarily unavailable. Please try again.')
         : catalogMode === 'tmdb' ? (unavailableSources.length ? 'Part of the catalog is unavailable. Your available titles are shown below.' : 'Movies and series from TMDB · Explore the collection')
         : 'Movies and series from TMDB';
-    $('#catalog-source').textContent = 'Catalog by TMDB' + ' · Player by CineSrc';
 }
 async function loadCatalog(append = false, gallery = false) {
     catalogGallery = append || gallery;
@@ -684,6 +683,12 @@ async function loadCatalog(append = false, gallery = false) {
         if (version === requestVersion) { loading = false; render(); }
     }
 }
+function isAnimeTitle(movie) {
+    return movie?.genre === 'Anime' || movie?.genres?.includes('Anime');
+}
+function playbackCredit(movie) {
+    return isAnimeTitle(movie) ? 'AniEmbed is the primary player. AniSrc is the backup.' : 'Playback provided by CineSrc.';
+}
 function sourceCredit(movie) {
     const url = movie.source_url;
     if (typeof url !== 'string' || !/^https:\/\/(en\.wikipedia\.org\/wiki\/|www\.tvmaze\.com\/shows\/|www\.themoviedb\.org\/(movie|tv)\/)[^\s]+$/.test(url)) return '';
@@ -697,7 +702,7 @@ function showDetails(id) {
     if (playerConnection) playerConnection.rel = 'preconnect';
     const movie = currentMovie;
     const backdrop = typeof movie.backdrop === 'string' && /^https:\/\/image\.tmdb\.org\//.test(movie.backdrop) ? movie.backdrop : null;
-    $('#detail-content').innerHTML = `<div class="detail-band">${backdrop ? `<img src="${escapeHtml(backdrop)}" alt="">` : poster(movie)}</div><div class="detail-layout"><div class="detail-poster">${poster(movie)}</div><div class="detail-info"><h2 id="detail-title">${escapeHtml(movie.title)}</h2><div class="metadata">${movie.rating && movie.rating !== '—' ? `<b>★ ${escapeHtml(movie.rating)}</b>` : ''}<span>${escapeHtml(movie.release_date || movie.year)}</span><span>${movie.type === 'Series' ? 'Series' : 'Movie'}</span></div><div class="detail-genres">${(movie.genres || [movie.genre]).map(genre => `<span>${escapeHtml(genre)}</span>`).join('')}</div><p class="detail-overview">${escapeHtml(movie.description)}</p><div class="detail-actions"><button class="primary" id="detail-watch">${cinemaIcon('play')} Watch now</button><button class="secondary" id="detail-party" type="button">＋ Watch party</button><button class="secondary" id="detail-save"></button></div></div></div><div class="detail-footer">${sourceCredit(movie)}<p class="playback-note">Playback provided by CineSrc — availability and ads are controlled by the provider.</p></div>`;
+    $('#detail-content').innerHTML = `<div class="detail-band">${backdrop ? `<img src="${escapeHtml(backdrop)}" alt="">` : poster(movie)}</div><div class="detail-layout"><div class="detail-poster">${poster(movie)}</div><div class="detail-info"><h2 id="detail-title">${escapeHtml(movie.title)}</h2><div class="metadata">${movie.rating && movie.rating !== '—' ? `<b>★ ${escapeHtml(movie.rating)}</b>` : ''}<span>${escapeHtml(movie.release_date || movie.year)}</span><span>${movie.type === 'Series' ? 'Series' : 'Movie'}</span></div><div class="detail-genres">${(movie.genres || [movie.genre]).map(genre => `<span>${escapeHtml(genre)}</span>`).join('')}</div><p class="detail-overview">${escapeHtml(movie.description)}</p><div class="detail-actions"><button class="primary" id="detail-watch">${cinemaIcon('play')} Watch now</button><button class="secondary" id="detail-party" type="button">＋ Watch party</button><button class="secondary" id="detail-save"></button></div></div></div><div class="detail-footer">${sourceCredit(movie)}<p class="playback-note">${playbackCredit(movie)} Availability and ads are controlled by the provider.</p></div>`;
     $('#detail-save').addEventListener('click', () => toggleSave(id));
     $('#detail-watch').addEventListener('click', () => openPlayer(id));
     $('#detail-party').addEventListener('click', () => typeof openAndStartWatchParty === 'function' ? openAndStartWatchParty(id) : openPlayer(id));
