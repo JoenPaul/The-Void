@@ -25,7 +25,13 @@ function setup(fetch, storage = new Map(), database = {profiles:new Map([['joen'
     }
     const context = vm.createContext({
         document: {querySelector: element, querySelectorAll: selector => selector === '[data-genre]' ? genreFilters : [],addEventListener() {}},
-        localStorage: {getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value)},
+        localStorage: {
+            get length() { return storage.size; },
+            key: index => [...storage.keys()][index] ?? null,
+            getItem: key => storage.get(key) ?? null,
+            setItem: (key, value) => storage.set(key, value),
+            removeItem: key => storage.delete(key),
+        },
         fetch: async (url, options = {}) => {
             if (url === '/profile-logout') return {ok:true,json:async () => ({logged_out:true})};
             if (!url.startsWith('/profiles')) return fetch(url, options);
@@ -245,6 +251,7 @@ test('movie player uses a fixed sandboxed origin and resumes only trusted progre
     const html = app.element('#player-frame').innerHTML;
     assert.match(html, /https:\/\/cinesrc.st\/embed\/movie\/42/);
     assert.match(html, /autonext=false/);
+    assert.match(html, /autoplay=true/);
     assert.equal(app.element('#playback-provider').textContent,'Playback provided by CineSrc.');
     assert.doesNotMatch(html, /autoskip/);
     assert.match(html, /sandbox="allow-scripts allow-same-origin allow-presentation"/);
@@ -257,14 +264,15 @@ test('movie player uses a fixed sandboxed origin and resumes only trusted progre
     app.run('closePlayer()');
     await app.run("openPlayer('movie:42')");
     assert.match(app.element('#player-frame').innerHTML, /t=120/);
+    assert.match(app.element('#player-frame').innerHTML, /autoplay=false/);
     app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
     app.run("closePlayer(); activeProfile = profiles.find(profile => profile.id === 'guest')");
     await app.run("openPlayer('movie:42')");
     assert.doesNotMatch(app.element('#player-frame').innerHTML, /[?&]t=120/);
 });
 
-async function sourcePlayer() {
-    const app = setup(async () => response([title('movie:42','Watch this')]), new Map([['void.active', JSON.stringify('joen')]]));
+async function sourcePlayer(storage = new Map([['void.active', JSON.stringify('joen')]])) {
+    const app = setup(async () => response([title('movie:42','Watch this')]), storage);
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
@@ -273,12 +281,6 @@ async function sourcePlayer() {
         origin:playerOrigin, source:$('#cinesrc-player').contentWindow,
         data:${JSON.stringify({type:'cinesrc:' + type,duration:600,...fields})}
     })`);
-    app.sample = (sourceId, advance) => {
-        app.send('sourceused',{sourceId});
-        app.send('play');
-        app.send('timeupdate',{currentTime:0});
-        app.send('timeupdate',{currentTime:advance},15);
-    };
     return app;
 }
 
@@ -299,7 +301,7 @@ async function animeMoviePlayer() {
 test('remounting the same anime reuses the mapping and keeps the resume point', async () => {
     const app = await animeMoviePlayer();
     app.run('let lookups = 0; fetch = async () => { lookups++; return {ok:false} }');
-    await app.run('mountPlayer({position:190,duration:4940}, null, true)');
+    await app.run('mountPlayer({position:190,duration:4940}, {resume:true})');
     assert.equal(app.run('lookups'),0);
     assert.match(app.element('#player-frame').innerHTML,/aniembed\.se\/e\/101166\/1\?.*t=190/);
 });
@@ -308,7 +310,6 @@ test('DanMachi falls back after five seconds and retries AniEmbed on the next mo
     const app = await animeMoviePlayer();
     const frame = app.element('#player-frame');
     assert.equal(app.element('#playback-provider').textContent,'Playback provided by AniEmbed.');
-    assert.equal(app.element('#player-insights').hidden,true);
     assert.match(frame.innerHTML,/https:\/\/aniembed\.se\/e\/101166\/1\?/);
     const timer = app.timers.get(app.run('sourceSession.animeTimeout'));
     assert.equal(timer.delay,5000);
@@ -316,7 +317,6 @@ test('DanMachi falls back after five seconds and retries AniEmbed on the next mo
     app.run('let now = Date.now(); Date.now = () => now');
     timer.callback();
     assert.equal(app.element('#playback-provider').textContent,'Playback provided by AniSrc.');
-    assert.equal(app.element('#player-insights').hidden,true);
     assert.match(frame.innerHTML,/https:\/\/anisrc\.ru\/embed\/anime\/101166\/1\?/);
     assert.doesNotMatch(frame.innerHTML,/cinesrc.st|aniembed.se|lastserver/);
     assert.match(frame.innerHTML,/autonext=0/);
@@ -329,8 +329,6 @@ test('DanMachi falls back after five seconds and retries AniEmbed on the next mo
     await app.run('mountPlayer({position:79,duration:4940})');
     assert.match(frame.innerHTML,/anisrc\.ru.*startAt=79/);
     assert.equal(app.element('#retry-player').hidden,true);
-    assert.equal(app.run('sourceSession.discoveryTimer'),undefined);
-    assert.equal(app.run('rankedSources().length'),0);
     app.run('now++');
     assert.match(frame.innerHTML,/anisrc\.ru/);
     await app.run('mountPlayer()');
@@ -353,7 +351,6 @@ test('only the primary iframe can signal readiness and a later provider error pr
     app.sendAnime('progress',{currentTime:123.4,duration:4940});
     app.sendAnime('error');
     assert.match(frame.innerHTML,/anisrc\.ru.*autoplay=1.*startAt=123/);
-    assert.equal(app.run('rankedSources().length'),0);
 });
 
 test('switching anime providers preserves the last reported position and ignores unrelated episodes', async () => {
@@ -373,7 +370,6 @@ test('switching anime providers preserves the last reported position and ignores
     assert.equal(app.run('latestPlaybackTime.position'),1235);
     button.listeners.click();
     assert.match(frame.innerHTML,/aniembed\.se.*autoplay=1.*t=1235/);
-    assert.equal(app.run('rankedSources().length'),0);
 });
 
 test('closing the anime player cancels fallback without starting a cooldown', async () => {
@@ -449,517 +445,110 @@ test('anime episodes ignore stale matches and never use CineSrc on mapping failu
     assert.match(app.element('#player-frame').innerHTML,/anisrc\.ru\/embed\/anime\/78\/8/);
 });
 
-test('repeated poor primary measurements shorten silent discovery only with a reliable backup', async () => {
-    const app = await sourcePlayer();
-    app.run("recordSourceScore('nebula',.3); recordSourceScore('nebula',.4); mountPlayer()");
-    assert.equal(app.run('sourceSession.discoveryTimer'),undefined);
-    app.run("recordSourceScore('mist',.98); mountPlayer()");
-    const timer = app.timers.get(app.run('sourceSession.discoveryTimer'));
-    assert.equal(timer.delay,2000);
-    timer.callback();
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist/);
+test('old server scores are removed across profiles without altering progress or history', async () => {
+    const storage = new Map([
+        ['void.active',JSON.stringify('joen')],
+        ['void.sources.v1:joen',JSON.stringify([{id:'mist',score:1,updatedAt:Date.now()}])],
+        ['void.sourceTitles.v1:guest','[]'],
+        ['void.sources.v1:guest','invalid'],
+        ['void.history.v1:joen','keep'],
+        ['void.playback.v1',JSON.stringify({'joen:movie:42':{position:120,duration:600}})],
+    ]);
+    const fresh = new Map([...storage].filter(([key]) => !key.startsWith('void.source')));
+    const app = await sourcePlayer(storage);
+    const other = await sourcePlayer(fresh);
+    assert.deepEqual(storage,fresh);
+    assert.equal(storage.get('void.history.v1:joen'),'keep');
+    const frame = app.element('#player-frame');
+    assert.equal(frame.innerHTML,other.element('#player-frame').innerHTML);
+    assert.match(frame.innerHTML,/t=120/);
+    assert.doesNotMatch(frame.innerHTML,/lastserver|prioritize/);
 });
 
-test('a CineSrc error during active playback resumes the ranked backup at the latest position', async () => {
+test('slow native selection and manual server changes never remount or poll CineSrc', async () => {
     const app = await sourcePlayer();
-    app.run("recordSourceScore('mist',.98); mountPlayer({position:70,duration:600})");
-    app.send('sourceused',{sourceId:'nebula'});
+    const session = app.run('sourceSession');
+    const before = [...app.timers.keys()];
+    const commands = [];
+    app.element('#cinesrc-player').contentWindow.postMessage = data => commands.push(data);
+    app.send('sourceused',{sourceId:'comet'},46);
     app.send('play');
-    app.send('timeupdate',{currentTime:70});
-    app.send('timeupdate',{currentTime:89},19);
+    app.send('timeupdate',{currentTime:10},15);
+    app.send('sourceused',{sourceId:'mist'},20);
+    app.send('timeupdate',{currentTime:30},20);
+    assert.equal(app.run('sourceSession'),session);
+    assert.deepEqual([...app.timers.keys()],before);
+    assert.deepEqual(commands,[]);
+    assert.equal(app.storage.has('void.sources.v1:joen'),false);
+});
+
+test('CineSrc autoplay without a play event needs advancing time and respects later pauses', async () => {
+    const app = await sourcePlayer();
+    app.send('loadedmetadata',{currentTime:0});
+    app.send('timeupdate',{currentTime:1});
+    app.send('timeupdate',{currentTime:1});
+    assert.equal(app.run('playbackStarted'),false);
+    app.send('timeupdate',{currentTime:6});
+    assert.equal(app.run('playbackPlaying'),true);
+    assert.match(app.element('#player-status').textContent,/Now playing/);
+    app.send('pause',{currentTime:6});
+    app.send('timeupdate',{currentTime:7});
+    await settle();
+    assert.equal(app.run('playbackPlaying'),false);
+    assert.equal(app.database.history.get('joen').size,1);
+});
+
+test('a playback error leaves the native player mounted until manual retry at the last position', async () => {
+    const app = await sourcePlayer();
+    const session = app.run('sourceSession');
+    app.send('play');
+    app.send('timeupdate',{currentTime:82});
     app.send('error');
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist.*autoplay=true.*t=89/);
+    assert.equal(app.run('sourceSession'),session);
+    assert.equal(app.run('playbackPlaying'),false);
+    assert.equal(app.element('#retry-player').hidden,false);
+    app.element('#retry-player').listeners.click();
+    assert.notEqual(app.run('sourceSession'),session);
+    assert.match(app.element('#player-frame').innerHTML,/autoplay=true.*t=82/);
+    assert.equal(app.element('#retry-player').hidden,true);
+});
+
+test('a failed host stream pauses the party once and native recovery clears retry without reloading', async () => {
+    const app = await sourcePlayer();
+    app.run("activeParty = {is_host:true}; const states = []; pushPartyState = () => states.push(partyStatePayload())");
+    const session = app.run('sourceSession');
+    app.send('play',{currentTime:42});
+    app.send('error');
+    app.send('error');
+    assert.equal(app.run('states.length'),2);
+    assert.equal(app.run('states[1].is_playing'),false);
+    assert.equal(app.run('states[1].position'),42);
+    app.send('play',{currentTime:42});
+    assert.equal(app.run('states[2].is_playing'),true);
+    assert.equal(app.element('#retry-player').hidden,true);
+    assert.equal(app.run('sourceSession'),session);
 });
 
 test('mobile resume keeps both choices outside the embed and preserves the decision on retry', async () => {
     const app = await sourcePlayer();
     app.motion.matches = true;
     const frame = app.element('#player-frame');
-    app.run("recordSourceScore('mist',.99); mountPlayer({position:322,duration:2760})");
+    app.run('mountPlayer({position:322,duration:2760})');
     assert.equal(app.element('#resume-label').textContent,'Resume from 5:22?');
     assert.equal(app.element('#resume-choice').hidden,false);
     assert.equal(frame.innerHTML,'');
-    assert.equal(app.element('#try-backup').hidden,true);
     app.element('#resume-continue').listeners.click();
     assert.equal(app.element('#resume-choice').hidden,true);
-    assert.match(frame.innerHTML,/lastserver=nebula.*autoplay=true.*continueprompt=false.*t=322/);
+    assert.match(frame.innerHTML,/autoplay=true.*continueprompt=false.*t=322/);
     app.send('error');
-    assert.match(frame.innerHTML,/lastserver=mist.*continueprompt=false.*t=322/);
+    app.element('#retry-player').listeners.click();
+    assert.match(frame.innerHTML,/autoplay=true.*continueprompt=false.*t=322/);
     app.run('mountPlayer({position:3723,duration:7200})');
     assert.equal(app.element('#resume-label').textContent,'Resume from 1:02:03?');
     app.element('#resume-restart').listeners.click();
     assert.match(frame.innerHTML,/autoplay=true.*continueprompt=false/);
     assert.doesNotMatch(frame.innerHTML,/[?&]t=\d/);
     assert.equal(app.run('latestPlaybackTime'),null);
-});
-
-test('Nebula is always requested first and ranked backups use only recent profile history', async () => {
-    const app = await sourcePlayer();
-    const frame = app.element('#player-frame');
-    assert.match(frame.innerHTML,/prioritize=true.*lastserver=nebula/);
-    app.sample(12,15);
-    app.sample('slower',8);
-    app.send('sourceused',{sourceId:'unproven'});
-    app.run('mountPlayer()');
-    assert.match(frame.innerHTML,/lastserver=nebula/);
-    app.send('error');
-    assert.match(frame.innerHTML,/prioritize=true.*lastserver=12/);
-    app.run("playbackProfileId = 'guest'; mountPlayer()");
-    app.send('error');
-    assert.doesNotMatch(frame.innerHTML,/lastserver/);
-    app.run("playbackProfileId = 'joen'; clock += 7 * 86400000; mountPlayer()");
-    app.send('error');
-    assert.doesNotMatch(frame.innerHTML,/lastserver/);
-});
-
-test('inactive servers retain previous stats across writes and rejoin with a fresh score', async () => {
-    const app = await sourcePlayer();
-    app.sample('Mist',15);
-    app.run('clock += 7 * 86400000; mountPlayer()');
-    app.element('#player-insights').listeners.click();
-    const list = app.element('#source-rankings');
-    assert.match(list.innerHTML,/Inactive.*Mist.*1 session.*100%/s);
-    assert.doesNotMatch(list.innerHTML,/Preferred|Current/);
-    assert.equal(app.element('#insights-empty').hidden,true);
-    assert.equal(app.element('#reset-rankings').hidden,false);
-    app.sample('Nebula',14);
-    app.run("recordSourceScore('Mist',0); mountPlayer()");
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=nebula/);
-    assert.match(list.innerHTML,/Active.*Nebula.*Inactive.*Mist/s);
-    assert.equal(app.run('rankedBackup()'),undefined);
-    app.sample('Mist',9);
-    assert.doesNotMatch(list.innerHTML,/Inactive/);
-    assert.match(list.innerHTML,/Mist.*2 sessions.*1 slow \/ 2 checks.*60%/s);
-    assert.equal(app.run("rankedSources().filter(item => item.id === 'Mist').length"),1);
-    app.run('clock += 7 * 86400000; renderServerInsights()');
-    app.element('#reset-rankings').listeners.click();
-    app.element('#clear-rankings').listeners.click();
-    assert.equal(list.innerHTML,'');
-    assert.equal(app.element('#insights-empty').hidden,false);
-});
-
-test('Nebula leaves Learning despite repeated source and speed reports and missing duration', async () => {
-    const app = await sourcePlayer();
-    app.send('play');
-    for (let second = 0; second <= 65; second += 5) {
-        app.send('sourceused',{sourceId:'nebula'});
-        app.send('ratechange',{playbackRate:1});
-        app.send('timeupdate',{currentTime:String(454 + second),duration:null},5);
-        if (second === 15) assert.equal(app.element('#player-source').textContent,'nebula · 100%');
-    }
-    assert.equal(app.run('rankedSources()[0].checks'),4);
-    assert.equal(app.run('rankedSources()[0].sessions'),1);
-});
-
-test('quiet players are sampled through trusted position replies and polling stops on pause and close', async () => {
-    const app = await sourcePlayer();
-    const requests = [];
-    app.element('#cinesrc-player').contentWindow.postMessage = (data,origin) => requests.push([data.command,origin]);
-    const tick = (seconds = 5) => {
-        const id = app.run('sourceCheckTimer');
-        const timer = app.timers.get(id);
-        app.timers.delete(id);
-        app.run(`clock += ${seconds * 1000}`);
-        timer.callback();
-    };
-    app.send('sourceused',{sourceId:'nebula'});
-    app.send('play');
-    for (const result of [454,459,464,469]) {
-        tick();
-        app.send('response',{command:'getCurrentTime',result});
-    }
-    assert.equal(requests.length,4);
-    assert.deepEqual(requests[0],['getCurrentTime','https://cinesrc.st']);
-    assert.equal(app.element('#player-source').textContent,'nebula · 100%');
-    app.send('timeupdate',{currentTime:473},4);
-    tick(1);
-    assert.equal(requests.length,4);
-    app.send('pause');
-    assert.equal(app.run('sourceCheckTimer'),null);
-    app.send('play');
-    tick();
-    app.send('sourceused',{sourceId:'mist'});
-    app.send('response',{command:'getCurrentTime',result:479});
-    assert.equal(app.run('sourceSession.start'),null);
-    for (let index = 0; index < 5; index++) tick();
-    assert.equal(app.element('#player-source').textContent,'mist · No timing data');
-    app.send('timeupdate',{currentTime:504});
-    assert.equal(app.element('#player-source').textContent,'mist · Learning');
-    app.run('closePlayer()');
-    assert.equal(app.run('sourceCheckTimer'),null);
-});
-
-test('lost timing replaces a stale percentage and recovery starts a fresh check', async () => {
-    const app = await sourcePlayer();
-    app.sample('mist',15);
-    app.element('#cinesrc-player').contentWindow.postMessage = () => {};
-    for (let i = 0; i < 5; i++) {
-        app.run('clock += 5000');
-        app.timers.get(app.run('sourceCheckTimer')).callback();
-    }
-    assert.equal(app.element('#player-source').textContent,'mist · No timing data');
-    app.send('timeupdate',{currentTime:16});
-    assert.equal(app.run('rankedSources()[0].checks'),1);
-    app.send('timeupdate',{currentTime:30.96},15);
-    assert.equal(app.element('#player-source').textContent,'mist · 100%');
-    assert.equal(app.run('rankedSources()[0].checks'),2);
-});
-
-test('server names are matched consistently and a complete stall changes the next ranking', async () => {
-    const app = await sourcePlayer();
-    app.sample('Comet',15);
-    app.sample('mist',14);
-    app.send('sourceused',{sourceId:'comet'});
-    app.send('timeupdate',{currentTime:20});
-    app.send('sourceused',{sourceId:' Comet '},7);
-    app.send('timeupdate',{currentTime:20},8);
-    assert.equal(app.run('rankedSources().length'),2);
-    assert.equal(app.run('rankedSources()[1].checks'),2);
-    assert.equal(app.run('rankedSources()[1].score'),.6);
-    assert.equal(app.run('rankedBackup()'),'mist');
-    assert.equal(app.run('rankedSources()[1].sessions'),1);
-});
-
-test('a stalled reading at the timeout boundary only retries once and never credits the old frame', async () => {
-    const app = await sourcePlayer();
-    app.sample('mist',15);
-    app.run('mountPlayer({position:75,duration:600})');
-    app.send('sourceused',{sourceId:'nebula'});
-    app.send('play');
-    app.send('timeupdate',{currentTime:0});
-    app.send('timeupdate',{currentTime:0},15);
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist.*t=75/);
-    assert.equal(app.run('latestPlaybackTime.position'),75);
-    assert.equal(app.run('rankedSources()[1].score'),0);
-    assert.equal(app.run('rankedSources()[1].checks'),1);
-    assert.equal(app.run('sourceSession.retryCount'),1);
-});
-
-test('a failed browser storage write still shows the measured score for this visit', async () => {
-    const app = await sourcePlayer();
-    app.run("localStorage.setItem = () => { throw new Error('Quota exceeded'); }");
-    app.sample('nebula',12);
-    assert.equal(app.element('#player-source').textContent,'nebula · 80%');
-    assert.equal(app.run("rankedSources('guest').length"),0);
-});
-
-test('server insights follow the current source and refresh scores without remounting playback', async () => {
-    const app = await sourcePlayer();
-    const frame = app.element('#player-frame').innerHTML;
-    app.send('sourceused',{sourceId:'Mist'});
-    app.send('play');
-    assert.equal(app.element('#player-source').textContent,'Mist · Learning');
-    app.element('#player-insights').listeners.click();
-    assert.equal(app.element('#server-insights').open,true);
-    assert.equal(app.element('#insights-empty').hidden,false);
-    app.sample('Mist',15);
-    app.sample('<test>',9);
-    const list = app.element('#source-rankings');
-    assert.match(list.innerHTML,/Mist/);
-    assert.doesNotMatch(list.innerHTML,/Backup/);
-    assert.match(list.innerHTML,/&lt;test&gt;.*Current/s);
-    assert.doesNotMatch(list.innerHTML,/<test>/);
-    assert.match(list.innerHTML,/1 session · 1 slow \/ 1 check/);
-    assert.equal(app.element('#player-insights').dataset.rating,'Fair');
-    app.send('timeupdate',{currentTime:24},15);
-    assert.match(list.innerHTML,/1 session · 1 slow \/ 2 checks/);
-    app.element('#close-insights').listeners.click();
-    assert.equal(app.element('#player-frame').innerHTML,frame);
-    assert.equal(app.run('playbackPlaying'),true);
-});
-
-test('a live insights check reads rankings once and leaves unchanged rows mounted', async () => {
-    const app = await sourcePlayer();
-    app.sample('Mist',15);
-    app.element('#player-insights').listeners.click();
-    const list = app.element('#source-rankings');
-    let html = list.innerHTML, writes = 0;
-    Object.defineProperty(list,'innerHTML',{get:() => html, set:value => { html = value; writes++; }});
-    app.run(`let rankingReads = 0;
-        const originalGet = localStorage.getItem;
-        localStorage.getItem = key => {
-            if (key === sourceHistoryKey()) rankingReads++;
-            return originalGet(key);
-        }`);
-    app.send('timeupdate',{currentTime:24},15);
-    assert.equal(app.run('rankingReads'),1);
-    assert.equal(writes,1);
-    assert.match(html,/Latest check 60%/);
-    assert.equal(app.element('#player-source').textContent,'Mist · 84%');
-    app.run('updateSourceIndicator()');
-    assert.equal(writes,1);
-});
-
-test('profile insights and confirmed resets affect only the selected profile', async () => {
-    const app = await sourcePlayer();
-    app.sample(12,15);
-    app.run("closePlayer(); activeProfile = profiles.find(profile => profile.id === 'guest')");
-    app.storage.set('void.sources.v1:guest',JSON.stringify([{id:'Nebula',score:.95,updatedAt:app.run('Date.now()')}]));
-    app.element('#profile-insights').listeners.click();
-    const list = app.element('#source-rankings');
-    assert.match(list.innerHTML,/Nebula/);
-    assert.doesNotMatch(list.innerHTML,/Current|Server 12/);
-    app.element('#reset-rankings').listeners.click();
-    app.element('#keep-rankings').listeners.click();
-    assert.equal(app.run("rankedSources('guest').length"),1);
-    app.element('#reset-rankings').listeners.click();
-    app.element('#clear-rankings').listeners.click();
-    assert.equal(app.run("rankedSources('guest').length"),0);
-    assert.equal(app.run("rankedSources('joen').length"),1);
-    assert.equal(app.element('#insights-empty').hidden,false);
-});
-
-test('movies share the current profile ranking even when a previous title had a different preference', async () => {
-    const app = await sourcePlayer();
-    const frame = app.element('#player-frame');
-    app.sample('storm',14);
-    app.run("playbackData.id = '99'; mountPlayer()");
-    app.send('error');
-    assert.match(frame.innerHTML,/lastserver=storm/);
-    app.send('sourceused',{sourceId:'storm'});
-    app.send('play');
-    app.send('timeupdate',{currentTime:0});
-    app.send('timeupdate',{currentTime:0},7);
-    app.sample('mist',15);
-    assert.equal(app.storage.has('void.sourceTitles.v1:joen'),false);
-    app.run('mountPlayer()');
-    app.send('error');
-    assert.match(frame.innerHTML,/lastserver=mist/);
-    app.run("playbackData.id = '42'; mountPlayer()");
-    app.send('error');
-    assert.match(frame.innerHTML,/lastserver=mist/);
-    app.run("playbackData.id = '99'; playbackProfileId = 'guest'; mountPlayer()");
-    app.send('error');
-    assert.doesNotMatch(frame.innerHTML,/lastserver/);
-});
-
-test('the most recently measured server wins a tie, matching Server Insights', async () => {
-    const app = await sourcePlayer();
-    for (const [sourceId,delay] of [['mist',1],['storm',11]]) {
-        app.send('sourceused',{sourceId});
-        app.send('loadedmetadata',{},delay);
-        app.sample(sourceId,15);
-    }
-    app.run('mountPlayer()');
-    app.send('error');
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=storm/);
-    assert.equal(app.run('rankedSources()[0].id'),'storm');
-});
-
-test('a confirmed stalled start retries a known alternative once and keeps resume time', async () => {
-    const app = await sourcePlayer();
-    app.sample('nebula',14);
-    app.sample('storm',15);
-    app.run('mountPlayer({position:75,duration:600})');
-    const frame = app.element('#player-frame');
-    const stall = id => {
-        app.send('sourceused',{sourceId:id});
-        app.send('play');
-        app.send('timeupdate',{currentTime:75});
-        app.send('timeupdate',{currentTime:75},10);
-        const timer = app.timers.get(app.run('startupTimer'));
-        assert.equal(timer.delay,15000);
-        app.run('clock += 5000');
-        timer.callback();
-    };
-    stall('nebula');
-    assert.match(frame.innerHTML,/lastserver=storm.*autoplay=true.*t=75/);
-    const retry = app.run('sourceSession');
-    stall('storm');
-    assert.equal(app.run('sourceSession'),retry);
-    assert.equal(app.run('nextRankedBackup(sourceSession)'),undefined);
-    assert.equal(app.run('rankedSources()[0].id'),'storm');
-});
-
-test('startup checks leave paused, playing, manually switched and party streams alone', async () => {
-    const app = await sourcePlayer();
-    app.sample('backup',14);
-    app.sample('storm',15);
-    app.run('mountPlayer()');
-    app.send('sourceused',{sourceId:'storm'});
-    assert.equal(app.run('startupTimer'),null);
-    app.send('response',{command:'getPaused',result:true});
-    assert.equal(app.run('startupTimer'),null);
-    app.send('play');
-    app.send('pause');
-    assert.equal(app.run('startupTimer'),null);
-    app.send('play');
-    app.send('timeupdate',{currentTime:0});
-    app.send('timeupdate',{currentTime:2},2);
-    assert.equal(app.run('startupTimer'),null);
-    app.send('sourceused',{sourceId:'other'});
-    const session = app.run('sourceSession');
-    app.send('timeupdate',{currentTime:2});
-    app.send('timeupdate',{currentTime:2},10);
-    app.timers.get(app.run('startupTimer')).callback();
-    assert.equal(app.run('sourceSession'),session);
-    app.run('activeParty = {is_host:false}');
-    app.send('sourceused',{sourceId:'backup'});
-    assert.equal(app.run('startupTimer'),null);
-});
-
-test('startup errors try two distinct ranked backups and preserve resume without looping', async () => {
-    const app = await sourcePlayer();
-    app.sample('backup',14);
-    app.sample('best',15);
-    app.run('mountPlayer({position:75,duration:600})');
-    const frame = app.element('#player-frame');
-    assert.match(frame.innerHTML,/lastserver=nebula/);
-    app.send('sourceused',{sourceId:'nebula'});
-    app.send('error');
-    assert.match(frame.innerHTML,/lastserver=best/);
-    assert.match(frame.innerHTML,/t=75/);
-    app.send('sourceused',{sourceId:'best'});
-    app.send('error');
-    assert.match(frame.innerHTML,/lastserver=backup.*t=75/);
-    app.send('error');
-    assert.match(app.element('#player-status').textContent,/Try another server/);
-    app.run('mountPlayer()');
-    assert.match(frame.innerHTML,/lastserver=nebula/);
-    app.send('error');
-    assert.match(frame.innerHTML,/lastserver=best/);
-});
-
-test('a stalled first backup advances to the next ranked server for the same episode', async () => {
-    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]));
-    await settle();
-    await signInRememberedProfile(app);
-    await app.run("openPlayer('tv:42')");
-    app.run("let clock = Date.now(); Date.now = () => clock; recordSourceScore('comet',1); recordSourceScore('mist',.99); recordSourceScore('light',.95); playSelectedEpisode(2,{season:1,episode:2,position:152,duration:2760})");
-    const frame = app.element('#player-frame');
-    app.timers.get(app.run('sourceSession.discoveryTimer')).callback();
-    assert.match(frame.innerHTML,/lastserver=comet/);
-    assert.equal(app.element('#try-backup').textContent,'Try Mist');
-    const send = data => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:${JSON.stringify(data)}})`);
-    const stall = id => {
-        send({type:'cinesrc:sourceused',sourceId:id});
-        send({type:'cinesrc:play'});
-        send({type:'cinesrc:timeupdate',currentTime:152,duration:2760});
-        app.run('clock += 10000');
-        send({type:'cinesrc:timeupdate',currentTime:152,duration:2760});
-        app.run('clock += 5000');
-        app.timers.get(app.run('startupTimer')).callback();
-    };
-    stall('comet');
-    assert.match(frame.innerHTML,/lastserver=mist.*autoplay=true.*s=1.*e=2.*t=152/);
-    const last = app.run('sourceSession');
-    stall('mist');
-    assert.equal(app.run('sourceSession'),last);
-    assert.equal(app.run('rankedBackup(sourceSession.attempted)'),'light');
-});
-
-test('silent discovery gives backups eight seconds and skips previously requested servers', async () => {
-    const app = await sourcePlayer();
-    app.sample('comet',15);
-    app.sample('mist',14);
-    app.run('mountPlayer()');
-    app.timers.get(app.run('sourceSession.discoveryTimer')).callback();
-    const second = app.timers.get(app.run('sourceSession.discoveryTimer'));
-    assert.equal(second.delay,8000);
-    second.callback();
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist/);
-    assert.equal(app.element('#try-backup').hidden,true);
-});
-
-test('silent series discovery requests Mist once after four seconds and preserves the episode and progress', async () => {
-    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]));
-    await settle();
-    await signInRememberedProfile(app);
-    await app.run("openPlayer('tv:42')");
-    app.run("recordSourceScore('mist',.96); playSelectedEpisode(2,{season:1,episode:2,position:79,duration:2400})");
-    const frame = app.element('#player-frame');
-    const button = app.element('#try-backup');
-    assert.match(frame.innerHTML,/lastserver=nebula/);
-    assert.equal(button.textContent,'Try Mist');
-    assert.equal(button.hidden,false);
-    const timer = app.timers.get(app.run('sourceSession.discoveryTimer'));
-    assert.equal(timer.delay,4000);
-    timer.callback();
-    assert.match(frame.innerHTML,/lastserver=mist.*s=1.*e=2.*t=79/);
-    assert.equal(button.hidden,true);
-    const retry = app.run('sourceSession');
-    timer.callback();
-    assert.equal(app.run('sourceSession'),retry);
-    assert.equal(app.run('rankedBackup()'),'mist');
-});
-
-test('manual discovery shortcut works immediately and stale timers cannot interrupt a ready player', async () => {
-    const app = await sourcePlayer();
-    app.sample('Mist',15);
-    app.run('mountPlayer()');
-    const button = app.element('#try-backup');
-    assert.equal(button.textContent,'Try Mist');
-    button.listeners.click();
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=Mist/);
-    for (const event of ['ready','sourceused','loadedmetadata','play','pause','seeking']) {
-        app.run('mountPlayer()');
-        const session = app.run('sourceSession');
-        const timer = app.timers.get(session.discoveryTimer);
-        app.send(event,{sourceId:'nebula'});
-        assert.equal(button.hidden,true);
-        timer.callback();
-        assert.equal(app.run('sourceSession'),session);
-    }
-});
-
-test('an alternate source before startup requests the ranked backup only once', async () => {
-    const app = await sourcePlayer();
-    app.sample('mist',15);
-    app.run('mountPlayer({position:120,duration:600})');
-    app.send('sourceused',{sourceId:'storm'});
-    assert.match(app.element('#player-frame').innerHTML,/lastserver=mist.*autoplay=false.*t=120/);
-    const retry = app.run('sourceSession');
-    app.send('sourceused',{sourceId:'comet'});
-    assert.equal(app.run('sourceSession'),retry);
-    assert.equal(retry.id,'comet');
-    app.run('mountPlayer()');
-    const initial = app.run('sourceSession');
-    app.send('sourceused',{sourceId:'mist'});
-    assert.equal(app.run('sourceSession'),initial);
-    app.send('play');
-    app.send('sourceused',{sourceId:'storm'});
-    assert.equal(app.run('sourceSession'),initial);
-    assert.equal(initial.id,'storm');
-});
-
-test('Nebula never becomes its own backup and manual changes are left alone', async () => {
-    const app = await sourcePlayer();
-    app.sample('Nebula',15);
-    app.run('mountPlayer()');
-    app.send('error');
-    assert.doesNotMatch(app.element('#player-frame').innerHTML,/lastserver/);
-    app.sample('mist',14);
-    app.run('mountPlayer()');
-    const initial = app.run('sourceSession');
-    app.send('sourceused',{sourceId:'nebula'});
-    app.send('sourceused',{sourceId:'storm'});
-    assert.equal(app.run('sourceSession'),initial);
-    assert.equal(initial.id,'storm');
-});
-
-test('an unreliable server alone does not override provider discovery', async () => {
-    const app = await sourcePlayer();
-    app.sample('slow',8);
-    app.run('mountPlayer()');
-    app.send('error');
-    assert.doesNotMatch(app.element('#player-frame').innerHTML,/lastserver|prioritize/);
-});
-
-test('pauses, seeking and playback speed changes do not count as stalls', async () => {
-    const app = await sourcePlayer();
-    app.sample('smooth',15);
-    app.send('pause');
-    app.send('play',{},20);
-    app.send('timeupdate',{currentTime:16});
-    app.send('seeking');
-    app.send('seeked',{currentTime:17},20);
-    app.send('timeupdate',{currentTime:17});
-    app.send('ratechange',{playbackRate:.5});
-    app.send('timeupdate',{currentTime:18});
-    app.send('timeupdate',{currentTime:26},16);
-    assert.equal(app.run('rankedSources()[0].score'),1);
-    app.send('timeupdate',{currentTime:27},16);
-    assert.ok(app.run('rankedSources()[0].score') < 1);
 });
 
 test('closing the player cancels a late mapping response', async () => {
@@ -1316,7 +905,7 @@ function seriesPlayer(fetchSeason, fetchIntro = async () => ({ok:true,json:async
 }
 const seasonResponse = (season,episodes) => ({ok:true,json:async () => ({season,episodes})});
 
-test('server retries share intro metadata only for the current episode', async () => {
+test('manual retries share intro metadata only for the current episode', async () => {
     let requests = 0, finish;
     const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]), async () => {
         requests++;
@@ -1325,12 +914,16 @@ test('server retries share intro metadata only for the current episode', async (
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
-    app.run("mountPlayer(null,{backup:'mist'})");
+    const retry = () => {
+        app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:error'}})");
+        app.element('#retry-player').listeners.click();
+    };
+    retry();
     assert.equal(requests,1);
     finish({ok:true,json:async () => ({status:'missing'})});
     await settle();
     assert.equal(app.run('sourceSession.intro.status'),'missing');
-    app.run("mountPlayer(null,{backup:'comet'})");
+    retry();
     await settle();
     assert.equal(requests,1);
     assert.equal(app.run('sourceSession.intro.status'),'missing');
@@ -1339,27 +932,46 @@ test('server retries share intro metadata only for the current episode', async (
     assert.equal(app.run('sourceSession.intro'),undefined);
 });
 
-test('old episode and series preferences cannot override the shared ranking or reselect Nebula', async () => {
-    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2},{number:3}]));
+test('changing episodes leaves native server selection alone and ignores the old iframe', async () => {
+    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]));
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
+    app.run("const oldFrame = $('#cinesrc-player').contentWindow; playSelectedEpisode(2)");
+    app.element('#cinesrc-player').contentWindow = {};
+    const session = app.run('sourceSession');
+    app.run("handlePlayerMessage({origin:playerOrigin,source:oldFrame,data:{type:'cinesrc:error'}})");
+    assert.equal(app.element('#retry-player').hidden,true);
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:sourceused',sourceId:'comet'}})");
+    assert.equal(app.run('sourceSession'),session);
     const frame = app.element('#player-frame');
-    app.storage.set('void.sourceTitles.v1:joen',JSON.stringify(['tv:42','tv:42:2','tv:42:1:2'].map(scope => ({
-        scope,id:'light',score:1,updatedAt:Date.now(),
-    }))));
-    app.run("recordSourceScore('light',.92); recordSourceScore('mist',.99); playSelectedEpisode(2)");
-    assert.match(frame.innerHTML,/lastserver=nebula/);
-    assert.equal(app.element('#try-backup').textContent,'Try Mist');
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:error'}})");
-    assert.match(frame.innerHTML,/lastserver=mist/);
-    assert.equal(app.element('#try-backup').textContent,'Try Light');
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:sourceused',sourceId:'nebula'}})");
-    assert.match(frame.innerHTML,/lastserver=light/);
-    app.run('playSelectedEpisode(3)');
-    assert.equal(app.run('rankedBackup()'),'mist');
-    app.run('const future = Date.now() + 7 * 86400000; Date.now = () => future; playSelectedEpisode(1)');
-    assert.equal(app.run('rankedBackup()'),undefined);
+    assert.match(frame.innerHTML,/s=1.*e=2/);
+    assert.doesNotMatch(frame.innerHTML,/lastserver|prioritize/);
+});
+
+test('same-season navigation saves progress once and leaves unchanged episode tiles mounted', async () => {
+    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]));
+    await settle();
+    await signInRememberedProfile(app);
+    await app.run("openPlayer('tv:42')");
+    const tiles = app.element('#episode-tiles');
+    let markup = tiles.innerHTML, renders = 0;
+    Object.defineProperty(tiles,'innerHTML',{get:() => markup,set:value => { markup = value; renders++; }});
+    await app.run(`
+        let saves = 0;
+        const save = localStorage.setItem;
+        localStorage.setItem = (key,value) => {
+            if (key === 'void.playback.v1') saves++;
+            save(key,value);
+        };
+        latestPlaybackTime = {position:42,duration:1200};
+        navigatePlayerEpisode(1,2);
+    `);
+    app.run('renderEpisodeTiles()');
+    assert.equal(app.run('saves'),1);
+    assert.equal(app.run("playbackProgress()['joen:tv:42'].episode"),1);
+    assert.equal(renders,1);
+    assert.match(markup,/EP 02 · CURRENT/);
 });
 
 test('series allow manual intro skipping and follow automatic episode changes without replacing the player', async () => {
@@ -1560,7 +1172,8 @@ test('watch party guests stay on the host episode with independent auto-next dis
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
-    app.run("activeParty = {is_host:false,season:1,episode:1,position:42,host_name:'Host',participants:[]}; mountPlayer(guestPartyProgress(activeParty))");
+    app.run("activeParty = {is_host:false,is_playing:false,season:1,episode:1,position:42,host_name:'Host',participants:[]}; mountPlayer(guestPartyProgress(activeParty))");
+    assert.match(app.element('#player-frame').innerHTML,/autoplay=false/);
     assert.match(app.element('#player-frame').innerHTML,/autonext=false/);
     app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:42,duration:1000}})");
     assert.equal(app.element('#intro-controls').hidden,true);
@@ -1583,7 +1196,7 @@ test('episode tiles resume playback and let CineSrc handle availability', async 
     assert.match(app.element('#episode-tiles').innerHTML,/&lt;Pilot&gt;/);
     assert.match(app.element('#player-frame').innerHTML,/e=1.*t=45/);
     app.run('playSelectedEpisode(2)');
-    assert.match(app.element('#player-frame').innerHTML,/e=2/);
+    assert.match(app.element('#player-frame').innerHTML,/autoplay=true.*e=2/);
     app.run('playSelectedEpisode(3)');
     assert.match(app.element('#player-frame').innerHTML,/e=3/);
     app.run('playSelectedEpisode(1)');

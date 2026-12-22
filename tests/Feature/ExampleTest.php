@@ -15,9 +15,9 @@ class ExampleTest extends TestCase
         $response = $this->get('/');
 
         $response->assertStatus(200)
-            ->assertSee('CineSrc Server Insights')
-            ->assertSee('Only CineSrc servers are ranked.')
-            ->assertSee('Reset CineSrc rankings')
-            ->assertSee('Clear CineSrc scores');
+            ->assertSee('id="retry-player"', false)
+            ->assertDontSee('Server Insights')
+            ->assertDontSee('id="try-backup"', false)
+            ->assertDontSee('id="server-insights"', false);
     }
 }

@@ -4,12 +4,10 @@ const animeBackupOrigin = 'https://anisrc.ru';
 const animeCooldownKey = 'void.aniembed.retryAt';
 const animeProviders = new Map([[animeOrigin,'AniEmbed'],[animeBackupOrigin,'AniSrc']]);
 let selectedAnimeOrigin = null;
+let sourceSession = null;
 const animeCooldown = 10 * 60 * 1000;
 let animeRetryAt = 0;
 const isAnime = () => playbackData?.anime || isAnimeTitle(playbackTitle);
-const firstServer = 'nebula';
-const minimumBackupScore = .9;
-const sampleSeconds = 15;
 let playbackVersion = 0, playbackController, playbackTitle, playbackData, playbackProfileId;
 let playbackSeason = 1, playbackEpisode = 1, lastProgressWrite = 0, latestPlaybackTime = null;
 let playbackStarted = false, playbackPlaying = false, playerReady = false, playerPartyCode = null, lastHistoryWrite = 0;
@@ -19,6 +17,13 @@ let partyPollRequest = null, partyStateWrite = Promise.resolve();
 let partyInvitations = [], invitationPollTimer = null, invitationPollController = null;
 let invitationPanelPinned = false, renderedInvitationList = '';
 let invitedProfileIds = new Set(), invitedPartyCode = null;
+
+try {
+    for (let index = localStorage.length - 1; index >= 0; index--) {
+        const key = localStorage.key(index);
+        if (key?.startsWith('void.sources.v1:') || key?.startsWith('void.sourceTitles.v1:')) localStorage.removeItem(key);
+    }
+} catch {}
 
 try {
     const partyParam = new URLSearchParams(window.location?.search || '').get('party');
@@ -32,10 +37,8 @@ const playbackProgress = () => {
 function playerProgressKey() { return playbackProfileId + ':' + playbackTitle.id; }
 function closePlayer(leaveParty = true) {
     if (document.fullscreenElement === $('#player-screen')) document.exitFullscreen().catch(() => {});
-    stopSourceChecks();
     clearTimeout(sourceSession?.animeTimeout);
     sourceSession?.mapping?.abort();
-    if ($('#server-insights').open) $('#server-insights').close();
     sourceSession = null;
     if (activeParty?.is_host && playbackData && playbackPlaying) pushPartyState(null, false);
     persistPlaybackProgress(false, true);
@@ -79,7 +82,6 @@ async function openPlayer(id, partyProgress = null) {
     $('#player-status').textContent = 'Preparing your player…';
     $('#player-frame').innerHTML = '';
     $('#episode-controls').hidden = true;
-    $('#retry-player').hidden = true;
     renderPartyBar();
     if ($('#details').open) $('#details').close();
     if (!$('#player').open) $('#player').showModal();
@@ -152,7 +154,7 @@ async function loadSeasonEpisodes(progress = null, autoPlay = false, keepPlayer 
     }
     $('#episode-count').textContent = 'Loading episodes…';
     $('#episode-message').textContent = '';
-    $('#episode-tiles').innerHTML = '';
+    replaceChangedMarkup($('#episode-tiles'), '');
     $('#episode-tiles').setAttribute('aria-busy','true');
     $('#retry-episodes').hidden = true;
     try {
@@ -189,7 +191,8 @@ async function loadSeasonEpisodes(progress = null, autoPlay = false, keepPlayer 
 }
 function renderEpisodeTiles() {
     const locked = Boolean(activeParty && !activeParty.is_host);
-    $('#episode-tiles').innerHTML = seasonEpisodes.map(episode => `<button class="episode-tile" data-episode="${episode.number}" aria-pressed="${episode.number === playbackEpisode}" ${locked ? 'disabled' : ''}><span class="episode-number">EP ${String(episode.number).padStart(2, '0')}${episode.number === playbackEpisode ? ' · CURRENT' : ''}</span><strong>${escapeHtml(episode.name || 'Episode ' + episode.number)}</strong><span class="episode-release">${episode.air_date ? 'Scheduled · ' + escapeHtml(episode.air_date) : 'Release date not announced'}</span></button>`).join('');
+    const markup = seasonEpisodes.map(episode => `<button class="episode-tile" data-episode="${episode.number}" aria-pressed="${episode.number === playbackEpisode}" ${locked ? 'disabled' : ''}><span class="episode-number">EP ${String(episode.number).padStart(2, '0')}${episode.number === playbackEpisode ? ' · CURRENT' : ''}</span><strong>${escapeHtml(episode.name || 'Episode ' + episode.number)}</strong><span class="episode-release">${episode.air_date ? 'Scheduled · ' + escapeHtml(episode.air_date) : 'Release date not announced'}</span></button>`).join('');
+    replaceChangedMarkup($('#episode-tiles'), markup);
 }
 function playSelectedEpisode(number, progress, internalCall = false) {
     if (activeParty && !activeParty.is_host && !applyingPartyState && !internalCall) {
@@ -211,16 +214,18 @@ async function navigatePlayerEpisode(season, episode, progress = null) {
     if (activeParty && !activeParty.is_host && !progress) return;
     if (!playbackData.seasons.some(item => item.number === season) || !Number.isInteger(episode)) return;
     const version = playbackVersion;
-    persistPlaybackProgress(false,true);
     if (season !== playbackSeason) {
+        persistPlaybackProgress(false,true);
         $('#player-season').value = String(season);
         if (!await loadSeasonEpisodes()) return;
     }
     if (version !== playbackVersion || season !== playbackSeason) return;
     if (!seasonEpisodes.some(item => item.number === episode)) {
+        persistPlaybackProgress(false,true);
         $('#player-frame').innerHTML = '';
         latestPlaybackTime = null;
         playbackStarted = false;
+        return;
     }
     playSelectedEpisode(episode, progress, true);
 }
@@ -234,7 +239,7 @@ function followPlayerEpisode(season, episode) {
     lastProgressWrite = lastHistoryWrite = 0;
     playbackPlaying = playbackStarted = playerReady = false;
     resetEpisodeControls();
-    sourceSession = newSourceSession();
+    sourceSession = {};
     $('#episode-message').textContent = '';
     if (season !== playbackSeason) {
         $('#player-season').value = String(season);
@@ -244,324 +249,6 @@ function followPlayerEpisode(season, episode) {
     checkIntroMetadata();
     if (activeParty?.is_host) pushPartyState();
 }
-let sourceSession = null;
-let sourceCheckTimer = null;
-let startupTimer = null;
-const unsavedSourceHistory = new Map();
-function cancelStartupCheck() {
-    clearTimeout(startupTimer);
-    startupTimer = null;
-    if (sourceSession) {
-        sourceSession.startingAt = null;
-        sourceSession.probing = false;
-    }
-}
-function stopSourceChecks() {
-    stopDiscovery();
-    cancelStartupCheck();
-    clearTimeout(sourceCheckTimer);
-    sourceCheckTimer = null;
-}
-function scheduleSourceCheck() {
-    const session = sourceSession;
-    if (sourceCheckTimer !== null || !session?.id || !playbackData || (!playbackPlaying && !session.probing) || document.hidden) return;
-    sourceCheckTimer = setTimeout(() => {
-        sourceCheckTimer = null;
-        if (session !== sourceSession || !session.id || !playbackData || (!playbackPlaying && !session.probing) || document.hidden) return;
-        const frame = $('#cinesrc-player')?.contentWindow;
-        if (!frame) return;
-        if (!playbackPlaying && session.startingAt == null) {
-            frame.postMessage({type:'cinesrc:command', command:'getPaused', args:[]}, playerOrigin);
-        } else if (!session.lastUpdate || Date.now() - session.lastUpdate >= 4500) {
-            if (session.requestedAt != null && ++session.missedChecks === 4) {
-                session.start = null;
-                updateSourceIndicator();
-            }
-            session.requestedAt = Date.now();
-            frame.postMessage({type:'cinesrc:command', command:'getCurrentTime', args:[]}, playerOrigin);
-        }
-        scheduleSourceCheck();
-    }, 5000);
-}
-function newSourceSession(preferred = null, progress = null) {
-    return {preferred, progress, id:null, start:null, rate:1, seeking:false, measured:new Set()};
-}
-function sourceHistoryKey(profileId = playbackProfileId) { return 'void.sources.v1:' + profileId; }
-function titleHistoryKey(profileId = playbackProfileId) { return 'void.sourceTitles.v1:' + profileId; }
-function saveSourceHistory(key, scores) {
-    try {
-        localStorage.setItem(key, JSON.stringify(scores));
-        unsavedSourceHistory.delete(key);
-    } catch {
-        unsavedSourceHistory.set(key, scores);
-    }
-}
-function rankedBackup(excluded = new Set(), history = rankedSources()) {
-    return history.find(item => item.score >= minimumBackupScore && item.id.toLowerCase() !== firstServer
-        && !excluded.has(item.id.toLowerCase()))?.id;
-}
-function nextRankedBackup(session, history) {
-    if (!session?.preferred || session.retryCount >= 2 || session.switched || activeParty) return;
-    const excluded = new Set(session.attempted);
-    if (session.id) excluded.add(session.id.toLowerCase());
-    return rankedBackup(excluded, history);
-}
-function stopDiscovery() {
-    if (sourceSession?.discoveryTimer != null) {
-        clearTimeout(sourceSession.discoveryTimer);
-        sourceSession.discoveryTimer = null;
-    }
-    const button = $('#try-backup');
-    if (!button.hidden) button.hidden = true;
-}
-function canRetryDiscovery(session) {
-    return session && session === sourceSession && playbackData && !activeParty && !playbackStarted
-        && !playerReady && !session.switched && session.retryCount < 2 && session.preferred;
-}
-function tryRankedBackup(session) {
-    if (!canRetryDiscovery(session) || session.discoveryTimer == null || document.hidden) return;
-    const backup = nextRankedBackup(session);
-    if (!backup) {
-        stopDiscovery();
-        return;
-    }
-    mountPlayer(session.progress, {backup});
-}
-function startDiscovery(session) {
-    if (!canRetryDiscovery(session) || document.hidden || session.discoveryTimer != null) return;
-    const history = rankedSources();
-    const backup = nextRankedBackup(session, history);
-    if (!backup) return;
-    const button = $('#try-backup');
-    const label = sourceLabel(backup);
-    button.textContent = 'Try ' + label.charAt(0).toUpperCase() + label.slice(1);
-    button.hidden = false;
-    // The embed can silently search several sources before reporting its first selection.
-    const primary = history.find(item => sameSource(item.id, session.preferred));
-    const consistentlySlow = primary?.checks >= 2 && primary.score < .6 && primary.latest < .6;
-    const delay = session.retryCount ? 8000 : consistentlySlow ? 2000 : 4000;
-    session.discoveryTimer = setTimeout(() => tryRankedBackup(session), delay);
-}
-function beginStartupCheck() {
-    const session = sourceSession;
-    if (!session?.id || session.started || startupTimer !== null || document.hidden || activeParty) return;
-    session.startingAt = Date.now();
-    const id = session.id;
-    startupTimer = setTimeout(() => {
-        startupTimer = null;
-        if (sourceSession !== session || session.id !== id || session.started || !playbackData || activeParty || document.hidden) return;
-        // Missing telemetry alone is not evidence that playback has stalled.
-        if (!session.start || session.lastUpdate - session.start.time < 5000 || Date.now() - session.lastUpdate > 6000) return;
-        handleStalledStart(session);
-    }, sampleSeconds * 1000);
-}
-function handleStalledStart(session) {
-    cancelStartupCheck();
-    session.start = null;
-    recordSourceScore(session.id,0);
-    const backup = nextRankedBackup(session);
-    if (!backup) return;
-    mountPlayer(session.progress, {backup, resume:true});
-    $('#player-status').textContent = 'Slow start. Trying ' + sourceLabel(backup) + '…';
-}
-function validSourceId(id) {
-    return typeof id === 'string' && id.length <= 128 && id.trim().length > 0;
-}
-function compareSourceScores(a,b) {
-    return b.score - a.score || b.updatedAt - a.updatedAt;
-}
-function sourceHistory(profileId = playbackProfileId) {
-    const key = sourceHistoryKey(profileId);
-    const history = unsavedSourceHistory.get(key) ?? read(key, []);
-    const active = [], inactive = [];
-    if (!Array.isArray(history)) return {active, inactive};
-    const now = Date.now();
-    const latest = new Map();
-    for (const item of history) {
-        if (!validSourceId(item?.id) || !Number.isFinite(item.score) || item.score < 0 || item.score > 1
-            || !Number.isFinite(item.updatedAt) || item.updatedAt <= 0 || item.updatedAt > now) continue;
-        const identity = item.id.trim().toLowerCase();
-        if (!latest.has(identity) || latest.get(identity).updatedAt < item.updatedAt) latest.set(identity, {...item,id:item.id.trim()});
-    }
-    for (const item of latest.values()) {
-        if (now - item.updatedAt >= 7 * 86400000) inactive.push(item);
-        else active.push(item);
-    }
-    active.sort(compareSourceScores);
-    inactive.sort((a,b) => b.updatedAt - a.updatedAt);
-    return {active, inactive};
-}
-function rankedSources(profileId = playbackProfileId) { return sourceHistory(profileId).active; }
-function sourceCount(value) { return Number.isSafeInteger(value) && value > 0 ? value : 0; }
-function sourceRating(score) {
-    if (score >= minimumBackupScore) return 'Excellent';
-    if (score >= .8) return 'Good';
-    if (score >= .6) return 'Fair';
-    return 'Poor';
-}
-function sourceLabel(id) { return /^\d+$/.test(id) ? 'Server ' + id : id; }
-function sameSource(a,b) { return a?.toLowerCase() === b?.toLowerCase(); }
-function sourcePercent(score) { return Math.floor(score * 100 + 1e-9); }
-function sourceMeasurementStatus() {
-    return sourceSession?.missedChecks >= 4 ? 'No timing data' : 'Learning';
-}
-function updateSourceIndicator(snapshot) {
-    const id = sourceSession?.id;
-    if (id && sourceSession.missedChecks < 4) snapshot ??= sourceHistory();
-    const item = id && sourceSession.missedChecks < 4 && snapshot.active.find(source => sameSource(source.id,id));
-    const label = id ? sourceLabel(id) + ' · ' + (item ? sourcePercent(item.score) + '%' : sourceMeasurementStatus()) : '';
-    const rating = item ? sourceRating(item.score) : 'Learning';
-    const source = $('#player-source'), button = $('#player-insights');
-    if (source.textContent !== label) source.textContent = label;
-    if (button.dataset.rating !== rating) button.dataset.rating = rating;
-    if ($('#server-insights').open) renderServerInsights(activeProfile?.id === playbackProfileId ? snapshot : undefined);
-}
-let renderedRankings = '';
-let measurementDateFormat;
-function renderServerInsights(snapshot) {
-    if (!activeProfile) return;
-    const {active:history, inactive} = snapshot ?? sourceHistory(activeProfile.id);
-    const hasHistory = history.length + inactive.length > 0;
-    const inPlayer = playbackData && !isAnime() && playbackProfileId === activeProfile.id;
-    const current = inPlayer ? sourceSession?.id : null;
-    const backup = inPlayer ? nextRankedBackup(sourceSession,history) : rankedBackup(undefined,history);
-    const learning = current && (sourceSession.missedChecks >= 4 || !history.some(item => sameSource(item.id,current)));
-    $('#insights-profile').textContent = activeProfile.name;
-    $('#insights-summary').textContent = [
-        history.length + ' active · ' + inactive.length + ' inactive',
-        'Nebula first',
-        backup ? 'Ranked backup · ' + sourceLabel(backup) : '',
-        learning ? sourceLabel(current) + ' · ' + sourceMeasurementStatus() : '',
-    ].filter(Boolean).join('  /  ');
-    $('#insights-empty').hidden = hasHistory;
-    $('#source-rankings').hidden = !hasHistory;
-    $('#reset-rankings').hidden = !hasHistory || !$('#confirm-rankings').hidden;
-    const rankings = (history.length ? `<h3>Active</h3><ol>${sourceRows(history,current,backup)}</ol>` : '')
-        + (inactive.length ? `<h3>Inactive</h3><ul class="inactive-sources">${sourceRows(inactive)}</ul>` : '');
-    if (rankings !== renderedRankings) {
-        $('#source-rankings').innerHTML = rankings;
-        renderedRankings = rankings;
-    }
-}
-function sourceRows(items, current, backup) {
-    measurementDateFormat ??= new Intl.DateTimeFormat(undefined,{year:'numeric',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
-    return items.map((item,index) => {
-        const rating = sourceRating(item.score), percent = sourcePercent(item.score);
-        const sessions = sourceCount(item.sessions), checks = sourceCount(item.checks);
-        const lastUsed = measurementDateFormat.format(item.updatedAt);
-        const latest = Number.isFinite(item.latest) && item.latest >= 0 && item.latest <= 1 ? 'Latest check ' + sourcePercent(item.latest) + '%' : '';
-        const details = [sessions ? sessions + (sessions === 1 ? ' session' : ' sessions') : '',
-            checks ? sourceCount(item.slow) + ' slow / ' + checks + (checks === 1 ? ' check' : ' checks') : '', latest, 'Last measured ' + lastUsed];
-        return `<li data-rating="${rating}"><span class="source-rank">${String(index + 1).padStart(2,'0')}</span>
-            <div class="source-details"><div class="source-heading"><strong>${escapeHtml(sourceLabel(item.id))}</strong>
-            ${sameSource(item.id,current) ? '<span>Current</span>' : ''}${sameSource(item.id,backup) ? '<span>Backup</span>' : ''}</div>
-            <meter min="0" max="100" value="${percent}" aria-label="Playback smoothness"></meter>
-            <small>${escapeHtml(details.filter(Boolean).join(' · '))}</small></div>
-            <div class="source-score">${percent}%<small>${rating}</small></div></li>`;
-    }).join('');
-}
-function openServerInsights() {
-    if (!activeProfile) return;
-    $('#confirm-rankings').hidden = true;
-    $('#insights-feedback').textContent = '';
-    renderServerInsights();
-    $('#server-insights').showModal();
-    $('#source-rankings').scrollTop = 0;
-}
-function recordSourceScore(id, sample) {
-    if (!validSourceId(id) || !Number.isFinite(sample) || sample < 0 || sample > 1) return;
-    const {active:history, inactive} = sourceHistory();
-    const previous = history.find(item => sameSource(item.id,id));
-    const stats = previous ?? inactive.find(item => sameSource(item.id,id));
-    if (!previous && stats && sample === 0) return;
-    const remaining = history.filter(item => !sameSource(item.id,id));
-    const score = Number((previous ? previous.score * .6 + sample * .4 : sample).toFixed(5));
-    const sessions = sourceCount(stats?.sessions) + (previous && sourceSession?.measured.has(id.toLowerCase()) ? 0 : 1);
-    sourceSession?.measured.add(id.toLowerCase());
-    const measured = {id, score, latest:sample, updatedAt:Date.now(), sessions,
-        checks:sourceCount(stats?.checks) + 1, slow:sourceCount(stats?.slow) + Number(sample < minimumBackupScore)};
-    const active = remaining.slice(0,31);
-    const rank = active.findIndex(item => compareSourceScores(measured,item) <= 0);
-    active.splice(rank < 0 ? active.length : rank,0,measured);
-    const archived = inactive.filter(item => !sameSource(item.id,id));
-    saveSourceHistory(sourceHistoryKey(), active.concat(archived));
-    updateSourceIndicator({active, inactive:archived});
-}
-function trackSourcePlayback(data) {
-    const session = sourceSession;
-    if (!session) return;
-    if (data.type === 'cinesrc:sourceused') {
-        const id = Number.isSafeInteger(data.sourceId) ? String(data.sourceId) : data.sourceId;
-        if (!validSourceId(id) || sameSource(session.id,id.trim())) return;
-        cancelStartupCheck();
-        if (session.id) session.switched = true;
-        session.id = id.trim();
-        session.started = false;
-        session.probing = !activeParty && !playbackPlaying && !document.hidden;
-        session.start = null;
-        session.seeking = false;
-        session.requestedAt = session.lastUpdate = null;
-        session.missedChecks = 0;
-        updateSourceIndicator();
-        scheduleSourceCheck();
-        if (playbackPlaying) beginStartupCheck();
-    }
-    if (session.probing && data.type === 'cinesrc:response' && data.command === 'getPaused' && data.result === false) beginStartupCheck();
-    if (data.type === 'cinesrc:play') beginStartupCheck();
-    if (data.type === 'cinesrc:seeking' || data.type === 'cinesrc:seeked') cancelStartupCheck();
-    if (data.type === 'cinesrc:ratechange' && Number.isFinite(data.playbackRate) && data.playbackRate > 0 && data.playbackRate !== session.rate) {
-        session.rate = data.playbackRate;
-        session.start = session.requestedAt = null;
-    }
-    if (data.type === 'cinesrc:seeking') session.seeking = true;
-    if (data.type === 'cinesrc:seeked') session.seeking = false;
-    if (['cinesrc:pause','cinesrc:ended','cinesrc:seeking','cinesrc:seeked'].includes(data.type)) {
-        session.start = session.requestedAt = null;
-    }
-    if (!session.id || (!playbackPlaying && session.startingAt == null) || document.hidden) return;
-    const now = Date.now();
-    const requested = data.type === 'cinesrc:response' && data.command === 'getCurrentTime'
-        && session.requestedAt != null && now - session.requestedAt < 5000;
-    if (!requested && data.type !== 'cinesrc:timeupdate') return;
-    const value = requested ? data.result : data.currentTime;
-    const position = typeof value === 'string' && value.trim() ? Number(value) : value;
-    if (!Number.isFinite(position) || position < 0 || position > 604800) return;
-    if (Number.isFinite(data.duration) && data.duration > 0 && position > data.duration + 1) return;
-    session.requestedAt = null;
-    session.lastUpdate = now;
-    const wasMissing = session.missedChecks >= 4;
-    session.missedChecks = 0;
-    if (wasMissing) updateSourceIndicator();
-    if (session.seeking) {
-        session.seeking = false;
-        session.start = null;
-    }
-
-    // Estimate stalls from media time lost during uninterrupted foreground playback.
-    const start = session.start;
-    if (!start) {
-        session.start = {time:now, position};
-        return;
-    }
-    const seconds = (now - start.time) / 1000;
-    const advanced = (position - start.position) / session.rate;
-    if (seconds < 0 || seconds > 60 || advanced < 0 || advanced > seconds + 2) {
-        session.start = {time:now, position};
-        return;
-    }
-    if (!session.started && advanced > 0) {
-        session.started = true;
-        cancelStartupCheck();
-    }
-    if (seconds < sampleSeconds) return;
-    if (!session.started && advanced === 0 && session.startingAt != null) {
-        handleStalledStart(session);
-        return;
-    }
-    // Allow for small differences in when the iframe delivers each update.
-    recordSourceScore(session.id, advanced >= seconds - .1 ? 1 : advanced / seconds);
-    session.start = {time:now, position};
-}
 function introPreferenceKey() {
     return 'void.intro.v1:' + playbackProfileId + ':' + playbackData.id;
 }
@@ -569,12 +256,11 @@ function validIntroEnd(seconds) {
     return Number.isInteger(seconds) && seconds >= 30 && seconds <= 180 && seconds % 15 === 0;
 }
 function resetEpisodeControls() {
+    $('#retry-player').hidden = true;
     $('#switch-anime-player').hidden = true;
     clearTimeout(sourceSession?.animeTimeout);
     sourceSession?.mapping?.abort();
-    stopSourceChecks();
     $('#resume-choice').hidden = true;
-    $('#player-insights').hidden = true;
     $('#up-next').hidden = true;
     $('#intro-controls').hidden = true;
 }
@@ -664,7 +350,7 @@ function updateEpisodeControls() {
 function chooseResume(restart) {
     if ($('#resume-choice').hidden || !sourceSession || !playbackData) return;
     const progress = sourceSession.progress;
-    mountPlayer(restart ? {...progress,position:0} : progress, null, true);
+    mountPlayer(restart ? {...progress,position:0} : progress, {resume:true});
 }
 $('#resume-continue').addEventListener('click', () => chooseResume(false));
 $('#resume-restart').addEventListener('click', () => chooseResume(true));
@@ -743,35 +429,26 @@ async function mountAnime(session, autoplay, position) {
         if (error.name !== 'AbortError') animeUnavailable(session);
     }
 }
-function mountPlayer(progress, retry = null, resumeChosen = false) {
+function mountPlayer(progress, {resume = false, introStatus} = {}) {
     if (!playbackData) return;
     if (playbackData.type === 'tv') {
         playbackSeason = Number($('#player-season').value);
         if (!selectedSeason() || !seasonEpisodes.some(episode => episode.number === playbackEpisode)) return;
     }
     resetEpisodeControls();
-    $('#retry-player').hidden = true;
-    const previous = retry ? sourceSession : null;
-    const preferred = isAnime() ? null : retry ? retry.backup : firstServer;
-    sourceSession = newSourceSession(preferred, progress);
-    sourceSession.introStatus = previous?.introStatus;
-    sourceSession.retryCount = previous ? previous.retryCount + 1 : 0;
-    sourceSession.attempted = new Set(previous?.attempted);
-    if (previous?.id) sourceSession.attempted.add(previous.id.toLowerCase());
-    if (preferred) sourceSession.attempted.add(preferred.toLowerCase());
-    sourceSession.resume = Boolean(resumeChosen || retry?.resume || previous?.resume);
+    sourceSession = {progress, introStatus};
     const isGuest = Boolean(activeParty && !activeParty.is_host);
     playerPartyCode = isGuest ? activeParty.code : null;
-    const advance = sourceSession.resume || (playbackData.type === 'tv' && progress?.autoplay === true);
+    const advance = resume || (playbackData.type === 'tv' && progress?.autoplay === true);
     const sameEpisode = playbackData.type === 'movie' || (progress?.season === playbackSeason && progress?.episode === playbackEpisode);
     const startPosition = sameEpisode && Number.isFinite(progress?.position) && progress.position >= 0 && progress.position < 604800 ? Math.floor(progress.position) : 0;
-    latestPlaybackTime = sameEpisode && Number.isFinite(progress?.position) && progress.position > 0 ? {position:Math.floor(progress.position), duration:progress.duration || 0} : null;
+    latestPlaybackTime = startPosition > 0 ? {position:startPosition, duration:progress.duration || 0} : null;
     lastProgressWrite = 0;
     playbackStarted = false;
     playbackPlaying = false;
     playerReady = false;
     lastHistoryWrite = 0;
-    if (!retry && !activeParty && !advance && startPosition > 10
+    if (!activeParty && !advance && startPosition > 10
         && window.matchMedia('(max-width: 700px), (max-height: 500px), (pointer: coarse)').matches) {
         const hours = Math.floor(startPosition / 3600);
         const minutes = Math.floor(startPosition / 60) % 60;
@@ -784,13 +461,11 @@ function mountPlayer(progress, retry = null, resumeChosen = false) {
         renderPartyBar();
         return;
     }
-    const autoplay = isGuest ? activeParty.is_playing : advance;
-    if (isAnime()) return mountAnime(sourceSession, autoplay, startPosition);
+    const anime = isAnime();
+    const autoplay = isGuest ? Boolean(activeParty.is_playing) : advance || (!anime && startPosition <= 10);
+    if (anime) return mountAnime(sourceSession, autoplay, startPosition);
+    sourceSession.awaitingAutoplay = autoplay;
     const url = new URL(playerOrigin + '/embed/' + playbackData.type + '/' + playbackData.id);
-    if (preferred) {
-        url.searchParams.set('prioritize', 'true');
-        url.searchParams.set('lastserver', preferred);
-    }
     url.searchParams.set('color', '#9959ff');
     url.searchParams.set('autoplay', String(autoplay));
     if (isGuest || advance) url.searchParams.set('continueprompt', 'false');
@@ -803,19 +478,17 @@ function mountPlayer(progress, retry = null, resumeChosen = false) {
         url.searchParams.set('s', String(playbackSeason));
         url.searchParams.set('e', String(playbackEpisode));
     }
-    if (isGuest || startPosition > 10 || (retry && startPosition)) url.searchParams.set('t', String(startPosition));
-    insertPlayer(url, retry);
-    startDiscovery(sourceSession);
+    if (isGuest || startPosition > 10 || (resume && startPosition)) url.searchParams.set('t', String(startPosition));
+    insertPlayer(url);
     checkIntroMetadata();
 }
-function insertPlayer(url, retry = null) {
+function insertPlayer(url) {
     const provider = animeProviders.get(url.origin) ?? 'CineSrc';
     $('#playback-provider').textContent = 'Playback provided by ' + provider + '.';
     $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
     if (activeParty && !activeParty.is_host) $('#player-status').textContent = `Following ${activeParty.host_name}’s watch party.`;
     else if (isAnime()) $('#player-status').textContent = 'Press play in ' + provider + ' to start.';
-    else if (retry?.backup) $('#player-status').textContent = 'Requesting ' + sourceLabel(retry.backup) + ' · Press play if prompted.';
-    else $('#player-status').innerHTML = '<span class="playback-instruction">Press play in the player. If a source fails, try another server inside the player.</span>';
+    else $('#player-status').innerHTML = '<span class="playback-instruction">Press play if prompted. If a source fails, try another server inside the player.</span>';
     renderPartyBar();
 }
 function handlePlayerMessage(event) {
@@ -848,45 +521,16 @@ function handlePlayerMessage(event) {
     }
     if (event.origin !== playerOrigin) return;
     if (data.type === 'cinesrc:close') { closePlayer(); return; }
-    const firstAttempt = !activeParty && !playbackStarted && sourceSession?.preferred === firstServer && !sourceSession.switched;
-    if (sourceSession?.discoveryTimer != null && (['cinesrc:ready','cinesrc:loadedmetadata','cinesrc:play','cinesrc:pause','cinesrc:seeking'].includes(data.type)
-        || (data.type === 'cinesrc:timeupdate' && data.currentTime > 0))) {
-        stopDiscovery();
-    }
-    // CineSrc can select an alternate source without sending a separate error.
-    if (data.type === 'cinesrc:sourceused') {
-        const selected = Number.isSafeInteger(data.sourceId) ? String(data.sourceId) : data.sourceId;
-        if (validSourceId(selected)) {
-            stopDiscovery();
-            const backup = !playerReady && !playbackStarted && !sourceSession?.id
-                && !sameSource(selected.trim(),sourceSession?.preferred) && nextRankedBackup(sourceSession);
-            if (backup && !sameSource(backup,selected.trim())) {
-                mountPlayer(sourceSession.progress, {backup});
-                return;
-            }
-        }
-    }
     if (data.type === 'cinesrc:error') {
-        const recover = sourceSession?.started && playbackPlaying && latestPlaybackTime && !sourceSession.seeking;
-        const backup = !document.hidden && (!sourceSession?.started || recover) && nextRankedBackup(sourceSession);
-        const progress = recover ? {...latestPlaybackTime,season:playbackSeason,episode:playbackEpisode} : sourceSession?.progress;
-        resetEpisodeControls();
-        const failed = sourceSession?.id;
-        if (failed) {
-            sourceSession.attempted?.add(failed.toLowerCase());
-            sourceSession.id = null;
-            updateSourceIndicator();
+        if (sourceSession) sourceSession.awaitingAutoplay = false;
+        if (playbackPlaying) {
+            playbackPlaying = false;
+            if (activeParty?.is_host) pushPartyState();
         }
-        if (backup || (firstAttempt && !document.hidden)) {
-            mountPlayer(progress, {backup, resume:playbackPlaying});
-            return;
-        }
+        $('#retry-player').hidden = false;
         $('#player-status').textContent = 'The provider couldn’t play this source. Try another server inside the player.';
         return;
     }
-    const session = sourceSession;
-    trackSourcePlayback(data);
-    if (session !== sourceSession) return;
     if (data.type === 'cinesrc:nextepisode' && playbackData.type === 'tv') {
         if (activeParty && !activeParty.is_host) {
             if (data.internalNavigation) mountPlayer(guestPartyProgress(activeParty));
@@ -898,10 +542,7 @@ function handlePlayerMessage(event) {
     }
     if (data.type === 'cinesrc:skipintro' && playbackData.type === 'tv') {
         if (!Number.isFinite(data.time) || data.time < 0 || data.time >= 604800) return;
-        if (sourceSession) {
-            sourceSession.start = null;
-            sourceSession.nativeIntroUsed = true;
-        }
+        if (sourceSession) sourceSession.nativeIntroUsed = true;
         $('#intro-controls').hidden = true;
         if (activeParty && !activeParty.is_host) {
             syncGuestPlayback(true);
@@ -919,26 +560,30 @@ function handlePlayerMessage(event) {
     }
 }
 function handlePlaybackEvent(type, data) {
+    let autoplayStarted = false;
     if (Number.isFinite(data.currentTime) && Number.isFinite(data.duration) && data.duration > 0 && data.duration < 604800 && data.currentTime >= 0 && data.currentTime <= data.duration + 1) {
+        // CineSrc sometimes reports advancing time without a play event on autoplay.
+        if (type === 'timeupdate' && sourceSession?.awaitingAutoplay) {
+            autoplayStarted = sourceSession.lastTimeUpdate != null && data.currentTime > sourceSession.lastTimeUpdate;
+            sourceSession.lastTimeUpdate = data.currentTime;
+        }
         latestPlaybackTime = {position:data.currentTime, duration:data.duration};
+    }
+    if (sourceSession?.awaitingAutoplay && (autoplayStarted || ['play','pause','ended'].includes(type))) {
+        sourceSession.awaitingAutoplay = false;
     }
     if (type === 'loadedmetadata') {
         playerReady = true;
         syncGuestPlayback(true);
     }
-    if (type === 'play') {
+    if (type === 'play' || autoplayStarted) {
         playbackStarted = true;
         playbackPlaying = true;
-        if (!isAnime()) {
-            scheduleSourceCheck();
-            $('#player-insights').hidden = false;
-            updateSourceIndicator();
-        }
+        $('#retry-player').hidden = true;
         $('#player-status').textContent = 'Now playing · ' + (animeProviders.get(sourceSession?.origin) ?? 'CineSrc');
         if (activeParty?.is_host) pushPartyState();
     }
     if (type === 'pause' || type === 'ended') {
-        stopSourceChecks();
         playbackPlaying = false;
         if (activeParty?.is_host) pushPartyState();
     }
@@ -951,7 +596,7 @@ function handlePlaybackEvent(type, data) {
     if (type === 'timeupdate' && Date.now() - lastProgressWrite < 10000) return;
     persistPlaybackProgress(type === 'ended', type !== 'timeupdate');
     if (type === 'ended' && playbackData.type === 'tv') playNextEpisode();
-    if (activeParty?.is_host && type === 'timeupdate') {
+    if (activeParty?.is_host && type === 'timeupdate' && !autoplayStarted) {
         pushPartyState();
     }
 }
@@ -959,11 +604,12 @@ function persistPlaybackProgress(ended = false, syncHistory = false) {
     if (!playbackData || !latestPlaybackTime || (activeParty && !activeParty.is_host)) return;
     const progress = playbackProgress();
     const finished = ended || (latestPlaybackTime.duration > 0 && latestPlaybackTime.position / latestPlaybackTime.duration > .95);
-    progress[playerProgressKey()] = {...latestPlaybackTime,position:finished ? 0 : latestPlaybackTime.position,season:playbackSeason,episode:playbackEpisode,updatedAt:Date.now()};
+    const now = Date.now();
+    progress[playerProgressKey()] = {...latestPlaybackTime,position:finished ? 0 : latestPlaybackTime.position,season:playbackSeason,episode:playbackEpisode,updatedAt:now};
     write('void.playback.v1', progress);
-    lastProgressWrite = Date.now();
-    if (playbackStarted && latestPlaybackTime.position >= 5 && latestPlaybackTime.duration >= 5 && typeof queueWatchHistory === 'function' && (syncHistory || Date.now() - lastHistoryWrite >= 30000)) {
-        lastHistoryWrite = Date.now();
+    lastProgressWrite = now;
+    if (playbackStarted && latestPlaybackTime.position >= 5 && latestPlaybackTime.duration >= 5 && typeof queueWatchHistory === 'function' && (syncHistory || now - lastHistoryWrite >= 30000)) {
+        lastHistoryWrite = now;
         queueWatchHistory(playbackProfileId, playbackTitle, {
             position:Math.min(Math.floor(latestPlaybackTime.position),Math.floor(latestPlaybackTime.duration)), duration:Math.floor(latestPlaybackTime.duration),
             season:playbackData.type === 'tv' ? playbackSeason : null, episode:playbackData.type === 'tv' ? playbackEpisode : null, finished,
@@ -1065,7 +711,6 @@ function renderLivePartiesStrip() {
     replaceChangedMarkup(cards, markup);
 }
 function renderPartyBar() {
-    if (activeParty) stopDiscovery();
     $('#mobile-party-start').hidden = Boolean(activeParty);
     $('#mobile-party-start').disabled = partyBusy;
     const locked = Boolean(activeParty && !activeParty.is_host);
@@ -1471,51 +1116,14 @@ $('#player-season').addEventListener('change', () => {
 });
 $('#retry-episodes').addEventListener('click', () => activeParty && !activeParty.is_host ? pollWatchParty(true) : loadSeasonEpisodes(null, false, playbackEpisode > 0));
 $('#retry-player').addEventListener('click', () => {
-    if (isAnime() && playbackData && sourceSession) {
+    if (playbackData && sourceSession) {
         const position = latestPlaybackTime ? {...latestPlaybackTime,season:playbackSeason,episode:playbackEpisode} : sourceSession.progress;
-        return mountPlayer(activeParty && !activeParty.is_host ? guestPartyProgress(activeParty) : position, null, true);
+        return mountPlayer(activeParty && !activeParty.is_host ? guestPartyProgress(activeParty) : position, {resume:true, introStatus:sourceSession.introStatus});
     }
     return activeParty && !activeParty.is_host ? pollWatchParty(true) : openPlayer(playbackTitle.id);
 });
 $('#party-start').addEventListener('click', startWatchParty);
 $('#mobile-party-start').addEventListener('click', startWatchParty);
-$('#try-backup').addEventListener('click', () => tryRankedBackup(sourceSession));
-$('#profile-insights').addEventListener('click', () => {
-    closeProfileMenu();
-    $('#switch-profile').focus();
-    openServerInsights();
-});
-$('#player-insights').addEventListener('click', openServerInsights);
-$('#close-insights').addEventListener('click', () => $('#server-insights').close());
-$('#reset-rankings').addEventListener('click', () => {
-    $('#reset-rankings').hidden = true;
-    $('#confirm-rankings').hidden = false;
-    $('#keep-rankings').focus();
-});
-$('#keep-rankings').addEventListener('click', () => {
-    $('#confirm-rankings').hidden = true;
-    renderServerInsights();
-    $('#reset-rankings').focus();
-});
-$('#clear-rankings').addEventListener('click', () => {
-    if (!activeProfile || !$('#server-insights').open || $('#confirm-rankings').hidden) return;
-    try {
-        localStorage.setItem(sourceHistoryKey(activeProfile.id), '[]');
-        localStorage.setItem(titleHistoryKey(activeProfile.id), '[]');
-        unsavedSourceHistory.delete(titleHistoryKey(activeProfile.id));
-        unsavedSourceHistory.delete(sourceHistoryKey(activeProfile.id));
-        if (sourceSession && playbackProfileId === activeProfile.id) {
-            sourceSession.start = null;
-            sourceSession.measured.clear();
-        }
-        $('#insights-feedback').textContent = 'CineSrc rankings cleared.';
-    } catch {
-        $('#insights-feedback').textContent = 'Couldn’t clear CineSrc rankings. Check browser storage.';
-    }
-    $('#confirm-rankings').hidden = true;
-    updateSourceIndicator();
-    $('#close-insights').focus();
-});
 $('#play-next').addEventListener('click', playNextEpisode);
 $('#cancel-next').addEventListener('click', () => {
     if (sourceSession) sourceSession.cancelledNext = true;
@@ -1544,7 +1152,6 @@ $('#skip-intro').addEventListener('click', () => {
     const iframe = $('#cinesrc-player');
     if (!iframe?.contentWindow) return;
     sendPlayerCommand('seek',[target]);
-    if (sourceSession) sourceSession.start = null;
     iframe.focus();
 });
 function syncFullscreenControls() {
@@ -1634,14 +1241,6 @@ $('#party-code-form')?.addEventListener('submit', async event => {
     }
 });
 document.addEventListener('visibilitychange', () => {
-    if (sourceSession) sourceSession.start = sourceSession.requestedAt = null;
-    if (document.hidden) {
-        if (sourceSession) sourceSession.resumeDiscovery = sourceSession.discoveryTimer != null;
-        stopSourceChecks();
-    } else {
-        if (sourceSession?.resumeDiscovery) startDiscovery(sourceSession);
-        scheduleSourceCheck();
-    }
     if (!document.hidden && invitationPollTimer && invitationPollController && !invitationPollController.signal.aborted) pollPartyInvitations();
     if (!document.hidden && activeParty) {
         pollWatchParty();

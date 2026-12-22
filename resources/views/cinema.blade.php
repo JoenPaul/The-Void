@@ -53,7 +53,7 @@
                     </form>
                 </section>
             </div>
-            <div class="profile-menu-wrap"><button id="switch-profile" class="profile-switch" aria-label="Profile menu" aria-expanded="false" aria-controls="profile-menu"><span id="profile-avatar">J</span><span id="profile-name">Profile</span><span>⌄</span></button><div id="profile-menu" hidden><button id="profile-insights" aria-haspopup="dialog">CineSrc Server Insights</button><button id="profile-settings">Settings</button><button id="profile-signout">Sign out</button></div></div>
+            <div class="profile-menu-wrap"><button id="switch-profile" class="profile-switch" aria-label="Profile menu" aria-expanded="false" aria-controls="profile-menu"><span id="profile-avatar">J</span><span id="profile-name">Profile</span><span>⌄</span></button><div id="profile-menu" hidden><button id="profile-settings">Settings</button><button id="profile-signout">Sign out</button></div></div>
         </div>
     </header>
     <main id="browse">
@@ -204,12 +204,7 @@
             <div class="player-stage">
                 <div class="player-info">
                     <p id="player-status" role="status"></p>
-                    <button type="button" id="try-backup" class="secondary" hidden></button>
                     <button type="button" id="switch-anime-player" class="secondary" hidden></button>
-                    <button type="button" id="player-insights" aria-haspopup="dialog" hidden>
-                        <svg width="18" height="18" viewBox="0 0 20 20" stroke="currentColor" stroke-width="3" stroke-linecap="round" aria-hidden="true"><path d="M3 16v-2m5 2V10m5 6V6m5 10V2"/></svg>
-                        <span id="player-source"></span><span>CineSrc Server Insights</span>
-                    </button>
                 </div>
                 <div id="player-screen">
                     <div id="resume-choice" role="group" aria-labelledby="resume-label" hidden>
@@ -244,7 +239,7 @@
                     <button id="mobile-fullscreen" type="button" class="secondary">Fullscreen</button>
                     <button id="mobile-party-start" type="button" class="secondary">＋ Watch party</button>
                 </div>
-                <details class="mobile-player-help"><summary>Playback help</summary>Press play inside the player. If a source stalls, try another server in the player menu.</details>
+                <details class="mobile-player-help"><summary>Playback help</summary>Press play if prompted. If a source stalls, try another server in the player menu.</details>
                 <section id="episode-controls" aria-label="Series episodes" hidden>
                     <div class="episode-heading">
                         <select id="player-season" aria-label="Season"></select>
@@ -269,25 +264,6 @@
                     <div id="party-quick-chips" class="party-quick-chips"></div>
                 </div>
             </aside>
-        </div>
-    </dialog>
-    <dialog id="server-insights" aria-labelledby="insights-title">
-        <div class="insights-heading">
-            <div><p id="insights-profile"></p><h2 id="insights-title">CineSrc Server Insights</h2></div>
-            <button type="button" id="close-insights" aria-label="Close CineSrc server insights" autofocus>×</button>
-        </div>
-        <p class="insights-note">Only CineSrc servers are ranked. Playback on AniEmbed and AniSrc doesn’t affect these scores. Each 15-second check measures smoothness for this profile on this browser. Recent checks count more. CineSrc tries Nebula first, then up to two backups rated 90% or higher. Servers become inactive after 7 days without a check.</p>
-        <p id="insights-summary"></p>
-        <div id="source-rankings" tabindex="0" role="region" aria-label="CineSrc server rankings"></div>
-        <p id="insights-empty">Play a movie or series on CineSrc to start ranking servers. The first score needs about 15 seconds of playback with this tab visible.</p>
-        <div class="insights-footer">
-            <button type="button" id="reset-rankings">Reset CineSrc rankings</button>
-            <div id="confirm-rankings" hidden>
-                <p>Clear this profile’s active and inactive CineSrc server history on this browser?</p>
-                <button type="button" id="keep-rankings">Cancel</button>
-                <button type="button" id="clear-rankings">Clear CineSrc scores</button>
-            </div>
-            <span id="insights-feedback" role="status"></span>
         </div>
     </dialog>
     <dialog id="user-settings" class="security-dialog" aria-labelledby="user-settings-title"><h2 id="user-settings-title">Profile settings</h2><div class="user-settings-actions"><button id="user-edit-profile" class="secondary">Edit profile</button><button id="user-change-pin" class="secondary">Change PIN</button><button id="user-settings-close" class="secondary">Done</button></div></dialog>
