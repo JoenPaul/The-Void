@@ -1377,6 +1377,25 @@ async function signInRememberedProfile(app) {
     await settle();
 }
 
+test('profile creation accepts only digits in both PIN fields and preserves leading zeros', async () => {
+    const app = setup(async () => response([]));
+    await settle();
+    for (const selector of ['#new-pin', '#confirm-new-pin']) {
+        const field = app.element(selector);
+        for (const data of ['a', ' ', '-', '12ab']) {
+            let blocked = false;
+            field.listeners.beforeinput({data, preventDefault() { blocked = true; }});
+            assert.equal(blocked, true);
+        }
+        for (const data of ['0', '0123', null]) {
+            field.listeners.beforeinput({data, preventDefault() { assert.fail('Digits and deletion must be allowed'); }});
+        }
+        field.value = '0a1 2-3';
+        field.listeners.input();
+        assert.equal(field.value, '0123');
+    }
+});
+
 test('remembered profiles stay locked and wrong PINs cannot open or edit them', async () => {
     const app = setup(async () => response([]), new Map([['void.active',JSON.stringify('joen')]]));
     await settle();

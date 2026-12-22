@@ -710,6 +710,14 @@ function showDetails(id) {
     updateSaveButtons();
     $('#details').showModal();
 }
+for (const field of [$('#new-pin'), $('#confirm-new-pin')]) {
+    field.addEventListener('beforeinput', event => {
+        if (event.data && /\D/.test(event.data)) event.preventDefault();
+    });
+    field.addEventListener('input', () => {
+        if (/\D/.test(field.value)) field.value = field.value.replace(/\D/g, '');
+    });
+}
 $('#add-profile').addEventListener('submit', async event => {
     event.preventDefault();
     const name = $('#new-name').value.trim();
