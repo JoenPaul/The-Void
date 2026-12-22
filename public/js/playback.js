@@ -290,11 +290,14 @@ async function checkIntroMetadata(retry = true) {
         }
     }
 }
+function nearEpisodeEnd() {
+    return playbackStarted && latestPlaybackTime?.duration > 20
+        && latestPlaybackTime.duration - latestPlaybackTime.position <= 20;
+}
 function nextEpisodeTarget() {
-    if (playbackData?.type !== 'tv' || !playbackStarted || !latestPlaybackTime || !sourceSession
+    if (playbackData?.type !== 'tv' || !nearEpisodeEnd() || !sourceSession
         || sourceSession.cancelledNext || (activeParty && !activeParty.is_host)) return;
     const remaining = Math.ceil(latestPlaybackTime.duration - latestPlaybackTime.position);
-    if (latestPlaybackTime.duration <= 20 || remaining > 20) return;
     const next = seasonEpisodes.find(item => item.number === playbackEpisode + 1);
     if (next) {
         if (next.released === false) return;
@@ -385,7 +388,7 @@ function insertAnimePlayer(session, origin, autoplay, position) {
     const button = $('#switch-anime-player');
     button.textContent = primary ? 'Switch to AniSrc' : 'Switch to AniEmbed';
     button.hidden = false;
-    if (primary) {
+    if (primary && playbackData.type === 'movie') {
         session.animeTimeout = setTimeout(() => {
             if (!playerReady && !playbackStarted) useAnimeBackup(session);
         }, 5000);
@@ -506,7 +509,13 @@ function handlePlayerMessage(event) {
             return handlePlaybackEvent(type, {currentTime:duration * percent / 100,duration});
         }
         if (event.origin !== animeOrigin || data.source !== 'aniembed' || data.version !== 1 || data.type !== 'event') return;
-        if (data.name === 'error') return useAnimeBackup(sourceSession);
+        if (data.name === 'error') {
+            if (playbackData.type === 'tv' && (playerReady || selectedAnimeOrigin === animeOrigin)) {
+                $('#player-status').textContent = 'AniEmbed reported an error. If playback stops, switch to AniSrc.';
+                return;
+            }
+            return useAnimeBackup(sourceSession);
+        }
         const type = {ready:'loadedmetadata',play:'play',progress:'timeupdate',pause:'pause',ended:'ended',seeked:'seeked'}[data.name];
         if (typeof type !== 'string') return;
         if (['ready','play','progress'].includes(data.name)) {
@@ -560,6 +569,8 @@ function handlePlayerMessage(event) {
     }
 }
 function handlePlaybackEvent(type, data) {
+    // Check prior progress before the completion message overwrites it.
+    if (type === 'ended' && playbackData.type === 'tv' && isAnime() && !nearEpisodeEnd()) return;
     let autoplayStarted = false;
     if (Number.isFinite(data.currentTime) && Number.isFinite(data.duration) && data.duration > 0 && data.duration < 604800 && data.currentTime >= 0 && data.currentTime <= data.duration + 1) {
         // CineSrc sometimes reports advancing time without a play event on autoplay.

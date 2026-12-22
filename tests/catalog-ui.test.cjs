@@ -381,6 +381,42 @@ test('closing the anime player cancels fallback without starting a cooldown', as
     assert.equal(app.run('preferredAnimeOrigin()'), 'https://aniembed.se');
 });
 
+test('anime series keep a slow or recovering player mounted until the viewer switches', async () => {
+    const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]));
+    await settle();
+    await signInRememberedProfile(app);
+    app.run(`titleIndex.get('tv:42').genres = ['Anime'];
+        const originalFetch = fetch;
+        let mappings = 0, mounts = 0;
+        const originalInsert = insertPlayer;
+        insertPlayer = url => { mounts++; originalInsert(url); };
+        fetch = (url,options) => {
+            if (!url.startsWith('/playback/anime/')) return originalFetch(url,options);
+            mappings++;
+            return Promise.resolve({ok:true,json:async () => ({id:21676,episode:mappings})});
+        }`);
+    await app.run("openPlayer('tv:42')");
+    await settle();
+    const timer = app.timers.get(app.run('sourceSession.animeTimeout'));
+    timer?.callback();
+    assert.equal(app.run('mounts'),1);
+    const send = (name,currentTime) => app.run(`handlePlayerMessage({origin:animeOrigin,source:$('#cinesrc-player').contentWindow,
+        data:{source:'aniembed',version:1,type:'event',name:'${name}',data:{currentTime:${currentTime},duration:1400}}})`);
+    send('play',0);
+    send('progress',85);
+    send('error',0);
+    send('error',0);
+    send('ended',1400);
+    await settle();
+    assert.equal(app.run('mounts'),1);
+    assert.equal(app.run('mappings'),1);
+    assert.equal(app.run('latestPlaybackTime.position'),85);
+    app.element('#switch-anime-player').listeners.click();
+    assert.match(app.element('#player-frame').innerHTML,/anisrc\.ru.*startAt=85/);
+    assert.equal(app.run('mounts'),2);
+    assert.equal(app.run('mappings'),1);
+});
+
 test('AniEmbed owns the opening and ending controls while the catalog advances once on completion', async () => {
     let introRequests = 0;
     const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2},{number:3}]),
