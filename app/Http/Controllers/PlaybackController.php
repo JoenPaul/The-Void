@@ -147,11 +147,35 @@ class PlaybackController extends Controller
             fn (): array => $this->tmdb($type.'/'.$id, $token));
     }
 
-    /** @return array<string,mixed> */
+    /** @return array{episodes:list<array{episode_number:mixed,name:?string,air_date:?string,overview:string}>} */
     private function seasonDetails(string $series, string $season, string $token): array
     {
-        return Cache::remember('playback.episodes.v1.'.hash('sha256', $series.':'.$season.$token), 300,
-            fn (): array => $this->tmdb('tv/'.$series.'/season/'.$season, $token));
+        return Cache::remember('playback.episodes.v2.'.hash('sha256', $series.':'.$season.$token), 300, function () use ($series, $season, $token): array {
+            $data = $this->tmdb('tv/'.$series.'/season/'.$season, $token);
+            if (! is_array($data['episodes'] ?? null) || ! array_is_list($data['episodes'])) {
+                throw new UnexpectedValueException('Missing episodes.');
+            }
+
+            return [
+                'episodes' => array_values(array_map(static function (mixed $episode): array {
+                    if (! is_array($episode)) {
+                        return [
+                            'episode_number' => null,
+                            'name' => null,
+                            'air_date' => null,
+                            'overview' => '',
+                        ];
+                    }
+
+                    return [
+                        'episode_number' => $episode['episode_number'] ?? null,
+                        'name' => is_string($episode['name'] ?? null) ? $episode['name'] : null,
+                        'air_date' => is_string($episode['air_date'] ?? null) ? $episode['air_date'] : null,
+                        'overview' => is_string($episode['overview'] ?? null) && trim($episode['overview']) !== '' ? '1' : '',
+                    ];
+                }, $data['episodes'])),
+            ];
+        });
     }
 
     public function intro(string $series, string $season, string $episode): JsonResponse

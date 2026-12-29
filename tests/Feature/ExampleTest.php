@@ -16,7 +16,10 @@ class ExampleTest extends TestCase
 
         $response->assertStatus(200)
             ->assertSee('id="retry-player"', false)
+            ->assertSee('popover="manual"', false)
+            ->assertSee('class="skip-link"', false)
             ->assertDontSee('Server Insights')
+            ->assertDontSee('class="eyebrow"', false)
             ->assertDontSee('id="try-backup"', false)
             ->assertDontSee('id="server-insights"', false);
     }

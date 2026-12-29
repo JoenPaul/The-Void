@@ -61,7 +61,7 @@ class ProfileAuthController extends Controller
 
     public function login(Request $request, string $profile): JsonResponse
     {
-        $data = $request->validate(['pin' => ['required', 'string', 'regex:/^[0-9]{3,12}$/']]);
+        $data = $request->validate(['pin' => ['required', 'string', 'regex:/^[0-9]{4,12}$/']]);
         $record = DB::table('viewer_profiles')->where('id', $profile)->whereNull('deleted_at')->first();
         if (! $record || ! $record->pin_hash || ! Hash::check($data['pin'], $record->pin_hash)) {
             throw ValidationException::withMessages(['pin' => 'Incorrect PIN. Please try again.']);
@@ -98,12 +98,16 @@ class ProfileAuthController extends Controller
         return DB::transaction(function () use ($request, $profile): JsonResponse {
             DB::table('viewer_profiles')->where('id', $profile)->lockForUpdate()->first();
             $record = self::authorize($profile, true);
+            $requiresCurrentPin = ! $record->must_change_pin;
             $data = $request->validate([
-                'current_pin' => ['required', 'string', 'max:12'],
-                'pin' => ['required', 'string', 'regex:/^[0-9]{4,12}$/', 'confirmed', 'different:current_pin'],
+                'current_pin' => [$requiresCurrentPin ? 'required' : 'nullable', 'string', 'max:12'],
+                'pin' => ['required', 'string', 'regex:/^[0-9]{4,12}$/', 'confirmed'],
             ]);
-            if (! Hash::check($data['current_pin'], $record->pin_hash)) {
+            if (($requiresCurrentPin || filled($data['current_pin'] ?? null)) && ! Hash::check((string) ($data['current_pin'] ?? ''), $record->pin_hash)) {
                 throw ValidationException::withMessages(['current_pin' => 'Your current PIN is incorrect.']);
+            }
+            if (Hash::check($data['pin'], $record->pin_hash)) {
+                throw ValidationException::withMessages(['pin' => 'Choose a new PIN different from your current PIN.']);
             }
             $hash = Hash::make($data['pin']);
             DB::table('viewer_profiles')->where('id', $profile)->update(['pin_hash' => $hash, 'must_change_pin' => false, 'updated_at' => now()]);

@@ -242,4 +242,32 @@ class PlaybackTest extends TestCase
         config(['services.tmdb.token' => null]);
         $this->getJson('/playback/tv/42/season/0')->assertStatus(503);
     }
+
+    public function test_large_season_cache_strips_unused_crew_and_guest_stars(): void
+    {
+        $heavyCrew = array_fill(0, 40, ['name' => str_repeat('Crew Member ', 10), 'job' => 'Animator']);
+        $episodes = [];
+        for ($i = 1; $i <= 60; $i++) {
+            $episodes[] = [
+                'episode_number' => $i,
+                'name' => "Episode {$i}",
+                'air_date' => '2026-01-01',
+                'overview' => str_repeat('Long episode synopsis text. ', 20),
+                'crew' => $heavyCrew,
+                'guest_stars' => $heavyCrew,
+            ];
+        }
+        Http::fake(['api.themoviedb.org/3/tv/95479/season/1' => Http::response(['episodes' => $episodes])]);
+
+        $this->getJson('/playback/tv/95479/season/1')
+            ->assertOk()
+            ->assertJsonCount(60, 'episodes')
+            ->assertJsonPath('released_count', 60);
+
+        $cached = Cache::get('playback.episodes.v2.'.hash('sha256', '95479:1'.config('services.tmdb.token')));
+        $this->assertIsArray($cached);
+        $this->assertArrayNotHasKey('crew', $cached['episodes'][0]);
+        $this->assertArrayNotHasKey('guest_stars', $cached['episodes'][0]);
+        $this->assertLessThan(15000, strlen(serialize($cached)));
+    }
 }

@@ -165,7 +165,7 @@ test('poster save controls are separate buttons and omit missing ratings', async
     const app = setup(async () => response([title('movie:42','A saved movie')]));
     await settle();
     const markup = app.run('card({...titleIndex.get("movie:42"), rating:"—"})');
-    assert.match(markup, /<\/button><button class="poster-save/);
+    assert.match(markup, /<\/button><button type="button" class="poster-save/);
     assert.doesNotMatch(markup, /class="rating"/);
     assert.match(markup, /data-save-title="movie:42"/);
 });
@@ -242,33 +242,50 @@ test('a partial catalog failure keeps available titles and offers retry', async 
     assert.equal(app.element('#catalog-retry').hidden, false);
 });
 
-test('movie player uses a fixed sandboxed origin and resumes only trusted progress for the selected profile', async () => {
+test('movie player uses BingeAPI primary inside the sandbox and resumes only trusted progress for the selected profile', async () => {
     const storage = new Map([['void.active', JSON.stringify('joen')]]);
     const app = setup(async url => url.startsWith('/playback/') ? {ok:true,json:async () => ({type:'movie',id:'42',seasons:[]})} : response([title('movie:42','Watch this')]), storage);
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
     const html = app.element('#player-frame').innerHTML;
-    assert.match(html, /https:\/\/cinesrc.st\/embed\/movie\/42/);
-    assert.match(html, /autonext=false/);
-    assert.match(html, /autoplay=true/);
-    assert.equal(app.element('#playback-provider').textContent,'Playback provided by CineSrc.');
-    assert.doesNotMatch(html, /autoskip/);
+    assert.match(html, /https:\/\/bingeapi\.st\/embed\/movie\/42/);
+    assert.match(html, /autonext=0/);
+    assert.match(html, /next=0/);
+    assert.match(html, /episodes=0/);
+    assert.match(html, /resume=0/);
+    assert.match(html, /autoplay=1/);
+    assert.equal(app.element('#playback-provider').textContent,'Using primary stream player. Backup available.');
+    assert.equal(app.element('#switch-anime-player').hidden,false);
+    assert.equal(app.element('#switch-anime-player').textContent,'Having trouble? Switch to backup player');
     assert.match(html, /sandbox="allow-scripts allow-same-origin allow-presentation"/);
     assert.doesNotMatch(html, /allow-popups|test-csrf|joen/);
-    app.run("handlePlayerMessage({origin:'https://evil.example',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:timeupdate',currentTime:120,duration:600}})");
+    app.run("handlePlayerMessage({origin:'https://evil.example',source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
+    app.run("handlePlayerMessage({origin:'https://evil.example',source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:120}})");
     assert.equal(storage.has('void.playback.v1'),false);
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:{},data:{type:'cinesrc:timeupdate',currentTime:120,duration:600}})");
+    app.run("handlePlayerMessage({origin:'https://bingeapi.st',source:{},data:{source:'bingeapi_player',event:'duration',info:600}})");
+    app.run("handlePlayerMessage({origin:'https://bingeapi.st',source:{},data:{source:'bingeapi_player',event:'time',info:120}})");
     assert.equal(storage.has('void.playback.v1'),false);
     app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:timeupdate',currentTime:120,duration:600}})");
+    assert.equal(storage.has('void.playback.v1'),false);
+    app.run("handlePlayerMessage({origin:'https://bingeapi.st',source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
+    app.run("handlePlayerMessage({origin:'https://bingeapi.st',source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:120}})");
     app.run('closePlayer()');
     await app.run("openPlayer('movie:42')");
-    assert.match(app.element('#player-frame').innerHTML, /t=120/);
-    assert.match(app.element('#player-frame').innerHTML, /autoplay=false/);
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
+    assert.match(app.element('#player-frame').innerHTML, /autoplay=0/);
+    assert.equal(app.run('sourceSession.pendingSeek'),120);
+    const commands = [];
+    app.element('#cinesrc-player').contentWindow.postMessage = (message, origin) => commands.push([message.source, message.command, message.value, origin]);
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
+    assert.deepEqual(commands, [['bingeapi_player_command','seek',120,'https://bingeapi.st']]);
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:0.2}})");
+    assert.equal(app.run('latestPlaybackTime.position'),120);
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'seek',info:120}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
     app.run("closePlayer(); activeProfile = profiles.find(profile => profile.id === 'guest')");
     await app.run("openPlayer('movie:42')");
-    assert.doesNotMatch(app.element('#player-frame').innerHTML, /[?&]t=120/);
+    assert.equal(app.run('sourceSession.pendingSeek'),null);
+    assert.match(app.element('#player-frame').innerHTML, /autoplay=1/);
 });
 
 async function sourcePlayer(storage = new Map([['void.active', JSON.stringify('joen')]])) {
@@ -277,10 +294,30 @@ async function sourcePlayer(storage = new Map([['void.active', JSON.stringify('j
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
     app.run('let clock = Date.now(); Date.now = () => clock');
-    app.send = (type, fields = {}, seconds = 0) => app.run(`clock += ${seconds * 1000}; handlePlayerMessage({
-        origin:playerOrigin, source:$('#cinesrc-player').contentWindow,
-        data:${JSON.stringify({type:'cinesrc:' + type,duration:600,...fields})}
-    })`);
+    app.send = (type, fields = {}, seconds = 0) => {
+        const events = [];
+        if (type === 'loadedmetadata') {
+            events.push({source:'bingeapi_player', event:'duration', info:fields.duration ?? 600});
+        } else if (type === 'timeupdate') {
+            if (!app.run('sourceSession.duration')) events.push({source:'bingeapi_player', event:'duration', info:fields.duration ?? 600});
+            events.push({source:'bingeapi_player', event:'time', info:fields.currentTime ?? 0});
+        } else if (type === 'seeked') {
+            if (!app.run('sourceSession.duration')) events.push({source:'bingeapi_player', event:'duration', info:fields.duration ?? 600});
+            events.push({source:'bingeapi_player', event:'seek', info:fields.currentTime ?? 0});
+        } else if (type === 'sourceused') {
+            events.push({source:'bingeapi_player', event:'serverchange', info:fields.sourceId || 'Sirius'});
+        } else if (type === 'play' || type === 'pause' || type === 'ended') {
+            if (fields.duration || !app.run('sourceSession.duration')) events.push({source:'bingeapi_player', event:'duration', info:fields.duration ?? 600});
+            if (Number.isFinite(fields.currentTime)) events.push({source:'bingeapi_player', event:'time', info:fields.currentTime});
+            events.push({source:'bingeapi_player', event:type, info:null});
+        } else if (type === 'error') {
+            events.push({source:'bingeapi_player', event:'error', info:'Source failed'});
+        }
+        app.run(`clock += ${seconds * 1000}`);
+        for (const payload of events) {
+            app.run(`handlePlayerMessage({origin:playerOrigin, source:$('#cinesrc-player').contentWindow, data:${JSON.stringify(payload)}})`);
+        }
+    };
     return app;
 }
 
@@ -309,14 +346,14 @@ test('remounting the same anime reuses the mapping and keeps the resume point', 
 test('DanMachi falls back after five seconds and retries AniEmbed on the next mount after ten minutes', async () => {
     const app = await animeMoviePlayer();
     const frame = app.element('#player-frame');
-    assert.equal(app.element('#playback-provider').textContent,'Playback provided by AniEmbed.');
+    assert.equal(app.element('#playback-provider').textContent,'Using primary stream player. Backup available.');
     assert.match(frame.innerHTML,/https:\/\/aniembed\.se\/e\/101166\/1\?/);
     const timer = app.timers.get(app.run('sourceSession.animeTimeout'));
     assert.equal(timer.delay,5000);
     assert.match(frame.innerHTML,/lang=sub.*hasNext=0.*hasPrev=0/);
     app.run('let now = Date.now(); Date.now = () => now');
     timer.callback();
-    assert.equal(app.element('#playback-provider').textContent,'Playback provided by AniSrc.');
+    assert.equal(app.element('#playback-provider').textContent,'Using backup stream player.');
     assert.match(frame.innerHTML,/https:\/\/anisrc\.ru\/embed\/anime\/101166\/1\?/);
     assert.doesNotMatch(frame.innerHTML,/cinesrc.st|aniembed.se|lastserver/);
     assert.match(frame.innerHTML,/autonext=0/);
@@ -357,11 +394,11 @@ test('switching anime providers preserves the last reported position and ignores
     const app = await animeMoviePlayer();
     const button = app.element('#switch-anime-player');
     const frame = app.element('#player-frame');
-    assert.equal(button.textContent,'Switch to AniSrc');
+    assert.equal(button.textContent,'Having trouble? Switch to backup player');
     app.sendAnime('play',{currentTime:120,duration:4940});
     button.listeners.click();
     assert.match(frame.innerHTML,/anisrc\.ru.*startAt=120/);
-    assert.equal(button.textContent,'Switch to AniEmbed');
+    assert.equal(button.textContent,'Switch to primary player');
     const report = episode => app.run(`handlePlayerMessage({origin:animeBackupOrigin,source:$('#cinesrc-player').contentWindow,
         data:{type:'PLAYER_EVENT',data:{player_info:{anilist:'101166',episode:${episode}},player_status:'playing',player_duration:4940,player_progress:25}}})`);
     report(2);
@@ -497,20 +534,20 @@ test('old server scores are removed across profiles without altering progress or
     assert.equal(storage.get('void.history.v1:joen'),'keep');
     const frame = app.element('#player-frame');
     assert.equal(frame.innerHTML,other.element('#player-frame').innerHTML);
-    assert.match(frame.innerHTML,/t=120/);
+    assert.equal(app.run('sourceSession.pendingSeek'),120);
     assert.doesNotMatch(frame.innerHTML,/lastserver|prioritize/);
 });
 
-test('slow native selection and manual server changes never remount or poll CineSrc', async () => {
+test('slow native selection and manual server changes never remount or poll BingeAPI', async () => {
     const app = await sourcePlayer();
     const session = app.run('sourceSession');
     const before = [...app.timers.keys()];
     const commands = [];
     app.element('#cinesrc-player').contentWindow.postMessage = data => commands.push(data);
-    app.send('sourceused',{sourceId:'comet'},46);
+    app.send('sourceused',{sourceId:'Sirius'},46);
     app.send('play');
     app.send('timeupdate',{currentTime:10},15);
-    app.send('sourceused',{sourceId:'mist'},20);
+    app.send('sourceused',{sourceId:'Vega'},20);
     app.send('timeupdate',{currentTime:30},20);
     assert.equal(app.run('sourceSession'),session);
     assert.deepEqual([...app.timers.keys()],before);
@@ -518,7 +555,7 @@ test('slow native selection and manual server changes never remount or poll Cine
     assert.equal(app.storage.has('void.sources.v1:joen'),false);
 });
 
-test('CineSrc autoplay without a play event needs advancing time and respects later pauses', async () => {
+test('BingeAPI autoplay without a play event needs advancing time and respects later pauses', async () => {
     const app = await sourcePlayer();
     app.send('loadedmetadata',{currentTime:0});
     app.send('timeupdate',{currentTime:1});
@@ -534,7 +571,7 @@ test('CineSrc autoplay without a play event needs advancing time and respects la
     assert.equal(app.database.history.get('joen').size,1);
 });
 
-test('a playback error leaves the native player mounted until manual retry at the last position', async () => {
+test('a playback error leaves the primary player mounted until manual retry or backup switch at the last position', async () => {
     const app = await sourcePlayer();
     const session = app.run('sourceSession');
     app.send('play');
@@ -543,10 +580,18 @@ test('a playback error leaves the native player mounted until manual retry at th
     assert.equal(app.run('sourceSession'),session);
     assert.equal(app.run('playbackPlaying'),false);
     assert.equal(app.element('#retry-player').hidden,false);
+    assert.equal(app.element('#recovery-switch-player').hidden,false);
+    assert.equal(app.element('#recovery-switch-player').textContent,'Switch to backup player');
     app.element('#retry-player').listeners.click();
     assert.notEqual(app.run('sourceSession'),session);
-    assert.match(app.element('#player-frame').innerHTML,/autoplay=true.*t=82/);
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/movie\/42.*autoplay=1/);
+    assert.equal(app.run('sourceSession.pendingSeek'),82);
     assert.equal(app.element('#retry-player').hidden,true);
+    app.send('error');
+    app.element('#recovery-switch-player').listeners.click();
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/cinesrc\.st\/embed\/movie\/42.*autoplay=true.*t=82/);
+    assert.equal(app.element('#playback-provider').textContent,'Using backup stream player.');
+    assert.equal(app.element('#switch-anime-player').textContent,'Switch to primary player');
 });
 
 test('a failed host stream pauses the party once and native recovery clears retry without reloading', async () => {
@@ -554,13 +599,14 @@ test('a failed host stream pauses the party once and native recovery clears retr
     app.run("activeParty = {is_host:true}; const states = []; pushPartyState = () => states.push(partyStatePayload())");
     const session = app.run('sourceSession');
     app.send('play',{currentTime:42});
+    const beforeError = app.run('states.length');
     app.send('error');
     app.send('error');
-    assert.equal(app.run('states.length'),2);
-    assert.equal(app.run('states[1].is_playing'),false);
-    assert.equal(app.run('states[1].position'),42);
+    assert.equal(app.run('states.length'),beforeError + 1);
+    assert.equal(app.run('states.at(-1).is_playing'),false);
+    assert.equal(app.run('states.at(-1).position'),42);
     app.send('play',{currentTime:42});
-    assert.equal(app.run('states[2].is_playing'),true);
+    assert.equal(app.run('states.at(-1).is_playing'),true);
     assert.equal(app.element('#retry-player').hidden,true);
     assert.equal(app.run('sourceSession'),session);
 });
@@ -575,15 +621,17 @@ test('mobile resume keeps both choices outside the embed and preserves the decis
     assert.equal(frame.innerHTML,'');
     app.element('#resume-continue').listeners.click();
     assert.equal(app.element('#resume-choice').hidden,true);
-    assert.match(frame.innerHTML,/autoplay=true.*continueprompt=false.*t=322/);
+    assert.match(frame.innerHTML,/https:\/\/bingeapi\.st\/embed\/movie\/42.*autoplay=1.*resume=0/);
+    assert.equal(app.run('sourceSession.pendingSeek'),322);
     app.send('error');
     app.element('#retry-player').listeners.click();
-    assert.match(frame.innerHTML,/autoplay=true.*continueprompt=false.*t=322/);
+    assert.match(frame.innerHTML,/https:\/\/bingeapi\.st\/embed\/movie\/42.*autoplay=1.*resume=0/);
+    assert.equal(app.run('sourceSession.pendingSeek'),322);
     app.run('mountPlayer({position:3723,duration:7200})');
     assert.equal(app.element('#resume-label').textContent,'Resume from 1:02:03?');
     app.element('#resume-restart').listeners.click();
-    assert.match(frame.innerHTML,/autoplay=true.*continueprompt=false/);
-    assert.doesNotMatch(frame.innerHTML,/[?&]t=\d/);
+    assert.match(frame.innerHTML,/https:\/\/bingeapi\.st\/embed\/movie\/42.*autoplay=1.*resume=0/);
+    assert.equal(app.run('sourceSession.pendingSeek'),null);
     assert.equal(app.run('latestPlaybackTime'),null);
 });
 
@@ -621,24 +669,25 @@ test('new-release carousel advances horizontally after its delay and pauses for 
     assert.match(app.element('#release-track').innerHTML, /data-release-watch="movie:81"/);
     assert.match(app.element('#release-track').innerHTML, /data-save-title="movie:81"/);
     app.run('refreshReleaseRotation()');
-    const timer = [...app.timers.values()].find(timer => timer.delay === 3000);
+    const timer = [...app.timers.values()].find(timer => timer.delay === 8000);
     assert.ok(timer);
+    assert.doesNotMatch(app.element('#release-track').innerHTML, /4K HDR|TRENDING|hero-spotlight/);
     timer.callback();
     assert.equal(app.element('#release-track').style.transform,'translateX(-100%)');
     app.element('.hero').listeners.mouseenter();
-    assert.equal([...app.timers.values()].some(timer => timer.delay === 3000),false);
+    assert.equal([...app.timers.values()].some(timer => timer.delay === 8000),false);
     app.element('.hero').listeners.mouseleave();
     app.element('#release-pause').listeners.click();
-    assert.equal(app.element('#release-pause').textContent,'Play');
-    assert.equal([...app.timers.values()].some(timer => timer.delay === 3000),false);
+    assert.match(app.element('#release-pause').innerHTML,/M8 5v14l11-7/);
+    assert.equal([...app.timers.values()].some(timer => timer.delay === 8000),false);
     app.element('#release-pause').listeners.click();
     app.element('#player').open = true;
     app.run('refreshReleaseRotation()');
-    assert.equal([...app.timers.values()].some(timer => timer.delay === 3000),false);
+    assert.equal([...app.timers.values()].some(timer => timer.delay === 8000),false);
     app.element('#player').open = false;
     app.motion.matches = true;
     app.run('refreshReleaseRotation()');
-    assert.equal([...app.timers.values()].some(timer => timer.delay === 3000),false);
+    assert.equal([...app.timers.values()].some(timer => timer.delay === 8000),false);
     app.run('changeRelease(-1)');
     assert.equal(app.element('#release-track').style.transform,'translateX(-0%)');
 });
@@ -658,15 +707,17 @@ test('recent history starts after real playback and survives a new browser witho
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
     assert.equal(app.database.history.get('joen').size,0);
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:pause',currentTime:120,duration:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:120}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'pause',info:null}})");
     await settle();
     assert.equal(app.database.history.get('joen').size,0);
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:pause',currentTime:120,duration:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'pause',info:null}})");
     await settle();
     assert.equal(app.database.history.get('joen').size,1);
     assert.match(app.element('#recent-content').innerHTML,/Recently played/);
-    assert.match(app.element('#recent-content').innerHTML,/2 min watched/);
+    assert.match(app.element('#recent-content').innerHTML,/8 min left · Resume/);
     const reloaded = setup(async () => response([]),new Map(),app.database);
     await settle();
     await signInRememberedProfile(reloaded);
@@ -684,8 +735,10 @@ test('history stays with the playback profile if the active profile changes duri
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
-    app.run("activeProfile = profiles.find(profile => profile.id === 'guest'); handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:pause',currentTime:120,duration:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:120}})");
+    app.run("activeProfile = profiles.find(profile => profile.id === 'guest'); handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'pause',info:null}})");
     await settle();
     assert.equal(app.database.history.get('joen').size,1);
     assert.equal(app.database.history.get('guest')?.size || 0,0);
@@ -698,8 +751,10 @@ test('failed history saves preserve local progress and show an error without a f
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
     app.database.failWrites = true;
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play'}})");
-    app.run("handlePlayerMessage({origin:'https://cinesrc.st',source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:pause',currentTime:120,duration:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:120}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'pause',info:null}})");
     await settle();
     assert.equal(app.database.history.get('joen').size,0);
     assert.match(app.element('#recent-status').textContent,/Couldn’t save/);
@@ -722,7 +777,7 @@ test('catalog groups movies and series into all their genres while search stays 
     assert.match(html,/genre-posters/);
     app.run("query='mixed'; render()");
     assert.doesNotMatch(app.element('#catalog').innerHTML,/genre-posters/);
-    assert.match(app.element('#catalog').innerHTML,/The collection/);
+    assert.match(app.element('#catalog').innerHTML,/Search results/);
 });
 
 test('selected genres use the correct movie and combined TV headings', async () => {
@@ -739,23 +794,23 @@ test('genre row arrows move a page and disable at either end', async () => {
     await settle();
     await signInRememberedProfile(app);
     app.run(`
-        const previous = {dataset:{rowDirection:'-1'},addEventListener(event, callback) {this.click = callback;}};
-        const next = {dataset:{rowDirection:'1'},addEventListener(event, callback) {this.click = callback;}};
-        const track = {scrollLeft:0,clientWidth:600,scrollWidth:1800,addEventListener(event, callback) {this.onScroll = callback;},scrollBy(options) {this.lastScroll = options;this.scrollLeft += options.left;}};
-        const carousel = {querySelector(selector) {return selector === '.genre-posters' ? track : selector.includes('-1') ? previous : next;},querySelectorAll() {return [previous,next];}};
+        const track = {dataset:{},scrollLeft:0,clientWidth:600,scrollWidth:1800,addEventListener(event, callback) {this.onScroll = callback;},scrollBy(options) {this.lastScroll = options;this.scrollLeft += options.left;}};
+        const carousel = {querySelector(selector) {return selector === '.genre-posters' ? track : selector.includes('-1') ? previous : next;}};
+        const previous = {dataset:{rowDirection:'-1'},disabled:false,closest(sel) {return sel === '[data-row-direction]' ? this : sel === '.genre-carousel' ? carousel : null;}};
+        const next = {dataset:{rowDirection:'1'},disabled:false,closest(sel) {return sel === '[data-row-direction]' ? this : sel === '.genre-carousel' ? carousel : null;}};
         document.querySelector('#catalog').querySelectorAll = selector => selector === '.genre-carousel' ? [carousel] : [];
         initializeRowArrows();
     `);
     assert.equal(app.run('previous.disabled'), true);
     assert.equal(app.run('next.disabled'), false);
-    app.run('next.click();track.onScroll();');
+    app.run("$('#catalog').listeners.click({target:next});track.onScroll();");
     assert.equal(app.run('track.lastScroll.left'), 600);
     assert.equal(app.run('track.lastScroll.behavior'), 'smooth');
     assert.equal(app.run('previous.disabled'), false);
-    app.run('next.click();track.onScroll();');
+    app.run("$('#catalog').listeners.click({target:next});track.onScroll();");
     assert.equal(app.run('next.disabled'), true);
     app.motion.matches = true;
-    app.run('previous.click();track.onScroll();');
+    app.run("$('#catalog').listeners.click({target:previous});track.onScroll();");
     assert.equal(app.run('track.lastScroll.left'), -600);
     assert.equal(app.run('track.lastScroll.behavior'), 'instant');
     assert.equal(app.run('next.disabled'), false);
@@ -803,7 +858,7 @@ test('Discover shows four short curated rows and opens a paginated genre gallery
     assert.match(app.element('#catalog').innerHTML,/New movie releases/);
     assert.match(app.element('#catalog').innerHTML,/New series releases/);
     assert.doesNotMatch(app.element('#catalog').innerHTML,/Sci-Fi movies|Sci-Fi &amp; Fantasy series/);
-    assert.equal((app.element('#catalog').innerHTML.match(/8 titles to explore/g) || []).length,4);
+    assert.equal((app.element('#catalog').innerHTML.match(/data-explore-genre=/g) || []).length,4);
     assert.equal(calls.filter(params => params.get('collection') === 'recent').length,2);
     assert.equal(filters.find(button => button.dataset.genre === 'Sci-Fi').hidden,false);
     assert.equal(app.element('#load-more').hidden,true);
@@ -867,7 +922,7 @@ test('entering and leaving profiles require confirmation and Cancel keeps the cu
     app.run("selectProfile('joen')");
     assert.equal(app.run('activeProfile'),null);
     assert.equal(app.element('#profile-confirmation').open,true);
-    assert.equal(app.element('#profile-confirm-title').textContent,'Watch as Joen?');
+    assert.equal(app.element('#profile-confirm-title').textContent,'Unlock Joen’s profile');
     app.element('#cancel-profile-transition').listeners.click();
     assert.equal(app.run('activeProfile'),null);
     assert.equal(app.element('#profile-confirmation').open,false);
@@ -902,7 +957,7 @@ test('watchlist failures allow authenticated profile entry and offer retry witho
     assert.equal(app.element('#catalog-retry').hidden,false);
     await app.run("toggleSave('movie:693134')");
     assert.match(app.element('#toast').textContent,/couldn’t sync/);
-    app.run("readWatchlist = async id => { savedLists[id] = ['movie:693134']; }");
+    app.run("titleIndex.set('movie:693134', {id:'movie:693134',title:'Dune: Part Two',year:'2024',type:'Movies',genre:'Sci-Fi',genres:['Sci-Fi'],rating:'8.5',image:null,description:'A story.'}); readWatchlist = async id => { savedLists[id] = ['movie:693134']; }");
     app.element('#catalog-retry').listeners.click();
     await settle();
     assert.equal(app.element('#catalog-retry').hidden,true);
@@ -923,7 +978,7 @@ test('Movies and Series each load independent full genre rows and reuse Discover
     const count = calls.length;
     await app.run("page = 'Movies'; loadCatalog()");
     assert.equal(calls.length,count + 1);
-    assert.equal((app.element('#catalog').innerHTML.match(/20 titles to explore/g) || []).length,3);
+    assert.equal((app.element('#catalog').innerHTML.match(/class="genre-section"/g) || []).length,3);
     assert.doesNotMatch(app.element('#catalog').innerHTML,/Comedy series/);
     await app.run("page = 'Series'; loadCatalog()");
     assert.match(app.element('#catalog').innerHTML,/Comedy series/);
@@ -951,7 +1006,7 @@ test('manual retries share intro metadata only for the current episode', async (
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
     const retry = () => {
-        app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:error'}})");
+        app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'error',info:'failed'}})");
         app.element('#retry-player').listeners.click();
     };
     retry();
@@ -976,12 +1031,12 @@ test('changing episodes leaves native server selection alone and ignores the old
     app.run("const oldFrame = $('#cinesrc-player').contentWindow; playSelectedEpisode(2)");
     app.element('#cinesrc-player').contentWindow = {};
     const session = app.run('sourceSession');
-    app.run("handlePlayerMessage({origin:playerOrigin,source:oldFrame,data:{type:'cinesrc:error'}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:oldFrame,data:{source:'bingeapi_player',event:'error',info:'stale'}})");
     assert.equal(app.element('#retry-player').hidden,true);
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:sourceused',sourceId:'comet'}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'serverchange',info:'Vega'}})");
     assert.equal(app.run('sourceSession'),session);
     const frame = app.element('#player-frame');
-    assert.match(frame.innerHTML,/s=1.*e=2/);
+    assert.match(frame.innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/1\/2/);
     assert.doesNotMatch(frame.innerHTML,/lastserver|prioritize/);
 });
 
@@ -1007,18 +1062,20 @@ test('same-season navigation saves progress once and leaves unchanged episode ti
     assert.equal(app.run('saves'),1);
     assert.equal(app.run("playbackProgress()['joen:tv:42'].episode"),1);
     assert.equal(renders,1);
-    assert.match(markup,/EP 02 · CURRENT/);
+    assert.match(markup,/data-episode="2" aria-pressed="true".*E02/);
 });
 
-test('series allow manual intro skipping and follow automatic episode changes without replacing the player', async () => {
+test('backup CineSrc series allow manual intro skipping and follow automatic episode changes without replacing the player', async () => {
     const app = seriesPlayer(async url => seasonResponse(Number(url.split('/').pop()),[{number:1},{number:2}]));
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
+    app.element('#switch-anime-player').listeners.click();
     const frame = app.element('#player-frame');
+    assert.match(frame.innerHTML,/https:\/\/cinesrc\.st\/embed\/tv\/42/);
     assert.match(frame.innerHTML,/autonext=false/);
     assert.match(frame.innerHTML,/autoskip=false/);
-    const send = data => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:${JSON.stringify(data)}})`);
+    const send = data => app.run(`handlePlayerMessage({origin:playerBackupOrigin,source:$('#cinesrc-player').contentWindow,data:${JSON.stringify(data)}})`);
     send({type:'cinesrc:play'});
     send({type:'cinesrc:timeupdate',currentTime:10,duration:1200});
     send({type:'cinesrc:skipintro',time:85});
@@ -1029,7 +1086,7 @@ test('series allow manual intro skipping and follow automatic episode changes wi
     frame.innerHTML = 'live iframe';
     send({type:'cinesrc:nextepisode',season:1,episode:2,internalNavigation:true});
     assert.equal(frame.innerHTML,'live iframe');
-    assert.match(app.element('#episode-tiles').innerHTML,/EP 02 · CURRENT/);
+    assert.match(app.element('#episode-tiles').innerHTML,/data-episode="2" aria-pressed="true".*E02/);
     assert.equal(app.run('latestPlaybackTime'),null);
     send({type:'cinesrc:play'});
     send({type:'cinesrc:timeupdate',currentTime:20,duration:1200});
@@ -1038,7 +1095,7 @@ test('series allow manual intro skipping and follow automatic episode changes wi
     await settle();
     assert.equal(frame.innerHTML,'live iframe');
     assert.equal(app.element('#player-season').value,'2');
-    assert.match(app.element('#episode-tiles').innerHTML,/EP 01 · CURRENT/);
+    assert.match(app.element('#episode-tiles').innerHTML,/data-episode="1" aria-pressed="true".*E01/);
     send({type:'cinesrc:timeupdate',currentTime:12,duration:900});
     assert.equal(progress().season,2);
     assert.equal(progress().episode,1);
@@ -1056,12 +1113,17 @@ test('both fullscreen modes expose timed intros and the next episode without cha
     overlay.showPopover = () => overlay.open = true;
     overlay.hidePopover = () => overlay.open = false;
     overlay.removeAttribute = name => delete overlay[name];
-    const send = position => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:${position},duration:600}})`);
+    const send = position => app.run(`
+        handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}});
+        handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}});
+        handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}});
+    `);
     const intro = app.element('#intro-controls');
     let seek;
     app.element('#cinesrc-player').contentWindow.postMessage = message => seek = message;
     send(280);
-    assert.equal(intro.hidden,true);
+    assert.equal(intro.hidden,false);
+    assert.equal(app.element('#skip-intro-label').textContent,'Skip intro · 05:24');
     app.run("document.fullscreenElement = $('#player-screen'); syncFullscreenControls()");
     assert.equal(intro.hidden,false);
     assert.equal(app.element('#intro-end').hidden,true);
@@ -1072,7 +1134,7 @@ test('both fullscreen modes expose timed intros and the next episode without cha
     assert.equal(intro.hidden,true);
     send(274.5);
     app.element('#skip-intro').listeners.click();
-    assert.equal(seek.args[0],324);
+    assert.deepEqual([seek.source,seek.command,seek.value],['bingeapi_player_command','seek',324]);
     send(324);
     assert.equal(intro.hidden,true);
     send(579);
@@ -1091,7 +1153,19 @@ test('episode prompts stay hidden during dialogue and the intro, then count down
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
     app.run('playSelectedEpisode(2)');
-    const send = (type,position) => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:${type}',currentTime:${position},duration:3262}})`);
+    const send = (type,position) => {
+        app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:3262}})");
+        if (type === 'timeupdate') {
+            app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}})`);
+        } else if (type === 'seeked') {
+            app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'seek',info:${position}}})`);
+        } else if (type === 'play') {
+            app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}})`);
+            app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
+        } else if (type === 'ended') {
+            app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'ended',info:null}})");
+        }
+    };
     send('play',59);
     assert.equal(app.element('#intro-controls').hidden,true);
     send('timeupdate',322);
@@ -1109,12 +1183,12 @@ test('episode prompts stay hidden during dialogue and the intro, then count down
     send('play',3250);
     send('ended',3262);
     assert.equal(app.run('playbackEpisode'),3);
-    assert.match(app.element('#player-frame').innerHTML,/autoplay=true/);
+    assert.match(app.element('#player-frame').innerHTML,/autoplay=1/);
     send('play',3250);
     assert.equal(app.element('#up-next').hidden,false);
     app.element('#play-next').listeners.click();
     await settle();
-    assert.match(app.element('#player-frame').innerHTML,/autoplay=true.*s=2.*e=1/);
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/2\/1.*autoplay=1/);
     app.run('playSelectedEpisode(2)');
     send('play',3250);
     assert.equal(app.element('#up-next').hidden,true);
@@ -1126,8 +1200,16 @@ test('manual intro fallback seeks to a saved series timestamp and never jumps ba
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
     const messages = [];
-    app.element('#cinesrc-player').contentWindow.postMessage = (data, origin) => messages.push([data.command,...data.args,origin]);
-    const send = (type,position) => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:${type}',currentTime:${position},duration:1200}})`);
+    app.element('#cinesrc-player').contentWindow.postMessage = (data, origin) => messages.push([data.command,data.value,origin]);
+    const send = (type,position) => {
+        app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:1200}})");
+        if (type === 'timeupdate') app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}})`);
+        else if (type === 'seeked') app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'seek',info:${position}}})`);
+        else if (type === 'play') {
+            app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}})`);
+            app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
+        }
+    };
     const controls = app.element('#intro-controls'), select = app.element('#intro-end'), skip = app.element('#skip-intro');
     assert.equal(controls.hidden,true);
     send('play',18);
@@ -1138,7 +1220,7 @@ test('manual intro fallback seeks to a saved series timestamp and never jumps ba
     select.listeners.change();
     assert.equal(messages.length,0);
     skip.listeners.click();
-    assert.deepEqual(messages,[['seek',105,'https://cinesrc.st']]);
+    assert.deepEqual(messages,[['seek',105,'https://bingeapi.st']]);
     send('seeked',105);
     assert.equal(controls.hidden,true);
     send('seeked',1);
@@ -1169,7 +1251,9 @@ test('a temporary metadata failure retries in the background without interruptin
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
     await settle();
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:20,duration:1200}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:1200}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:20}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
     assert.equal(app.element('#intro-controls').hidden,true);
     const frame = app.element('#player-frame').innerHTML;
     [...app.timers.values()].find(timer => timer.delay === 1500).callback();
@@ -1189,7 +1273,11 @@ test('stale, unavailable and confirmed absent intro markers never enable manual 
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
-    const play = () => app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:15,duration:1200}})");
+    const play = () => app.run(`
+        handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:1200}});
+        handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:15}});
+        handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}});
+    `);
     play();
     assert.equal(app.element('#intro-controls').hidden,true);
     app.run('playSelectedEpisode(2)');
@@ -1197,7 +1285,7 @@ test('stale, unavailable and confirmed absent intro markers never enable manual 
     finish({ok:true,json:async () => ({status:'missing'})});
     await settle();
     assert.equal(app.element('#intro-controls').hidden,true);
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:nextepisode',season:1,episode:3,internalNavigation:true}})");
+    app.run('playSelectedEpisode(3)');
     await settle();
     play();
     assert.equal(app.element('#intro-controls').hidden,true);
@@ -1209,16 +1297,22 @@ test('watch party guests stay on the host episode with independent auto-next dis
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
     app.run("activeParty = {is_host:false,is_playing:false,season:1,episode:1,position:42,host_name:'Host',participants:[]}; mountPlayer(guestPartyProgress(activeParty))");
-    assert.match(app.element('#player-frame').innerHTML,/autoplay=false/);
-    assert.match(app.element('#player-frame').innerHTML,/autonext=false/);
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:42,duration:1000}})");
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/1\/1/);
+    assert.match(app.element('#player-frame').innerHTML,/autoplay=0/);
+    assert.match(app.element('#player-frame').innerHTML,/autonext=0/);
+    assert.match(app.element('#player-frame').innerHTML,/next=0/);
+    assert.match(app.element('#player-frame').innerHTML,/episodes=0/);
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:1000}})");
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
     assert.equal(app.element('#intro-controls').hidden,true);
-    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:nextepisode',season:1,episode:2,internalNavigation:true}})");
+    app.element('#switch-anime-player').listeners.click();
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/cinesrc\.st\/embed\/tv\/42.*e=1.*t=42/);
+    app.run("handlePlayerMessage({origin:playerBackupOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:nextepisode',season:1,episode:2,internalNavigation:true}})");
     assert.match(app.element('#player-frame').innerHTML,/e=1.*t=42/);
     assert.equal(app.run('playbackEpisode'),1);
 });
 
-test('episode tiles resume playback and let CineSrc handle availability', async () => {
+test('episode tiles resume playback and let BingeAPI handle availability', async () => {
     const app = seriesPlayer(async () => seasonResponse(1,[
         {number:1,name:'<Pilot>',air_date:'2026-01-01',released:true},
         {number:2,name:'Soon',air_date:'2099-01-01',released:false},
@@ -1228,13 +1322,16 @@ test('episode tiles resume playback and let CineSrc handle availability', async 
     await signInRememberedProfile(app);
     app.storage.set('void.playback.v1',JSON.stringify({'joen:tv:42':{season:1,episode:1,position:45,duration:1000}}));
     await app.run("openPlayer('tv:42')");
-    assert.equal(app.element('#episode-count').textContent,'3 listed');
+    assert.equal(app.element('#episode-count').textContent,'Episode 1 of 3 playing');
     assert.match(app.element('#episode-tiles').innerHTML,/&lt;Pilot&gt;/);
-    assert.match(app.element('#player-frame').innerHTML,/e=1.*t=45/);
+    assert.match(app.element('#episode-tiles').innerHTML,/Aired ·/);
+    assert.match(app.element('#episode-tiles').innerHTML,/episode-upcoming.*Airs ·/);
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/1\/1/);
+    assert.equal(app.run('sourceSession.pendingSeek'),45);
     app.run('playSelectedEpisode(2)');
-    assert.match(app.element('#player-frame').innerHTML,/autoplay=true.*e=2/);
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/1\/2.*autoplay=1/);
     app.run('playSelectedEpisode(3)');
-    assert.match(app.element('#player-frame').innerHTML,/e=3/);
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/1\/3/);
     app.run('playSelectedEpisode(1)');
     assert.match(app.element('#player-frame').innerHTML,/<iframe/);
 });
@@ -1245,7 +1342,7 @@ test('empty seasons never mount a player and failed episode feeds offer retry', 
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
-    assert.equal(app.element('#episode-count').textContent,'0 listed');
+    assert.equal(app.element('#episode-count').textContent,'0 episodes');
     assert.equal(app.element('#player-frame').innerHTML,'');
     assert.match(app.element('#player-status').textContent,/No episodes are listed/);
     failed = true;
@@ -1266,7 +1363,7 @@ test('an unavailable saved season falls back to the actual season and ignores th
     await app.run("openPlayer('tv:42')");
     assert.deepEqual(requests.map(item => item.url),['/playback/tv/42/season/9','/playback/tv/42/season/1']);
     assert.equal(requests[0].signal.aborted,true);
-    assert.match(app.element('#player-frame').innerHTML,/s=1.*e=1/);
+    assert.match(app.element('#player-frame').innerHTML,/https:\/\/bingeapi\.st\/embed\/tv\/42\/1\/1/);
 });
 
 test('late season responses cannot overwrite the newly selected season or reopen a closed player', async () => {
@@ -1400,9 +1497,16 @@ test('remembered profiles stay locked and wrong PINs cannot open or edit them', 
     const app = setup(async () => response([]), new Map([['void.active',JSON.stringify('joen')]]));
     await settle();
     assert.equal(app.run('activeProfile'),null);
+    const attrs = new Map();
+    app.element('#entry-pin').setAttribute = (k, v) => attrs.set(k, v);
+    app.element('#entry-pin').removeAttribute = k => attrs.delete(k);
     await app.run("selectProfile('joen'); $('#entry-pin').value = '9999'; confirmProfileTransition()");
     assert.equal(app.run('activeProfile'),null);
     assert.match(app.element('#profile-transition-error').textContent,/Incorrect PIN/);
+    assert.equal(attrs.get('aria-invalid'), 'true');
+    app.element('#entry-pin').listeners.input();
+    assert.equal(attrs.has('aria-invalid'), false);
+    assert.equal(app.element('#profile-transition-error').textContent, '');
 
 });
 
@@ -1421,16 +1525,14 @@ test('reset PIN login requires changing PIN before entering the profile', async 
     assert.equal(app.element('#pin-settings').open,false);
 });
 
-test('profile dropdown opens settings and only the active profile can be edited', async () => {
+test('profile dropdown opens edit profile directly and only the active profile can be edited', async () => {
     const app = setup(async () => response([]),new Map([['void.active',JSON.stringify('joen')]]));
     await settle(); await signInRememberedProfile(app);
     app.element('#profile-menu').hidden = true;
     app.element('#switch-profile').listeners.click();
     assert.equal(app.element('#profile-menu').hidden,false);
-    app.element('#profile-settings').listeners.click();
+    app.element('#profile-edit').listeners.click();
     assert.equal(app.element('#profile-menu').hidden,true);
-    assert.equal(app.element('#user-settings').open,true);
-    app.element('#user-edit-profile').listeners.click();
     assert.equal(app.run('editingProfileId'),'joen');
     assert.equal(app.element('#profile-editor').open,true);
     app.run("resetProfileForm(); editProfile(profiles.find(profile => profile.id === 'guest'))");
@@ -1551,7 +1653,7 @@ test('watch party locks movie switching for invited guests while allowing the ho
     await app.run("openPlayer('movie:42')");
     await app.run('startWatchParty()');
     assert.equal(app.element('#party-bar').hidden, false);
-    assert.equal(app.element('#party-role-badge').textContent, 'ADMIN · HOST');
+    assert.equal(app.element('#party-role-badge').textContent, 'Host');
     assert.equal(app.element('#party-end-label').textContent, 'End party');
 
     // Host switches movie -> allowed and updates party room
@@ -1561,13 +1663,14 @@ test('watch party locks movie switching for invited guests while allowing the ho
     // Now simulate Guest joining via invite link after logging into existing profile
     partyRoom = {...partyRoom, is_host: false, position: 75};
     await app.run("activeParty = null; pendingPartyCode = 'ROOM123456'; enterPendingWatchParty()");
-    assert.equal(app.element('#party-role-badge').textContent, 'GUEST · LOCKED');
+    assert.equal(app.element('#party-role-badge').textContent, 'Guest');
     assert.equal(app.element('#party-end-label').textContent, 'Leave party');
-    assert.match(app.element('#player-frame').innerHTML, /embed\/movie\/99.*t=75/);
+    assert.match(app.element('#player-frame').innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/99.*resume=0/);
+    assert.equal(app.run('sourceSession.position'), 75);
 
     // Guest tries to switch to movie:42 -> blocked!
     await app.run("openPlayer('movie:42')");
-    assert.match(app.element('#toast').textContent, /Only the watch party admin can change the movie/);
+    assert.match(app.element('#toast').textContent, /Only the watch party host can change the movie/);
     assert.match(app.element('#player-frame').innerHTML, /embed\/movie\/99/);
 });
 
@@ -1582,13 +1685,13 @@ test('an invited guest follows the host without prompting or changing solo progr
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('movie:42')");
-    assert.match(app.element('#player-frame').innerHTML, /t=310/);
+    assert.equal(app.run('sourceSession.pendingSeek'), 310);
 
     await app.run("joinWatchParty('ROOM123456')");
     const partyFrame = app.element('#player-frame').innerHTML;
-    assert.match(partyFrame, /continueprompt=false/);
-    assert.match(partyFrame, /[&;]t=0(?:[&\"])/);
-    assert.doesNotMatch(partyFrame, /t=310/);
+    assert.match(partyFrame, /https:\/\/bingeapi\.st\/embed\/movie\/42.*resume=0/);
+    assert.equal(app.run('sourceSession.position'), 0);
+    assert.equal(app.run('sourceSession.pendingSeek'), null);
 
     party = {...party, position:12};
     await app.run('pollWatchParty(true)');
@@ -1596,21 +1699,23 @@ test('an invited guest follows the host without prompting or changing solo progr
 
     const commands = [];
     const iframe = app.element('#cinesrc-player');
-    iframe.contentWindow.postMessage = (message, origin) => commands.push([message.command, Array.from(message.args), origin]);
-    const sendEvent = (type, position = 0) => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:${type}',currentTime:${position},duration:600}})`);
-    sendEvent('loadedmetadata');
+    iframe.contentWindow.postMessage = (message, origin) => commands.push([message.command, message.value, origin]);
+    const sendEvent = (event, info = null) => app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'${event}',info:${JSON.stringify(info)}}})`);
+    sendEvent('duration', 600);
+    assert.deepEqual(commands, [['pause',undefined,'https://bingeapi.st'], ['seek',12,'https://bingeapi.st']]);
     commands.length = 0;
     party = {...party, position:75, is_playing:true};
     await app.run('pollWatchParty()');
-    assert.deepEqual(commands, [['seek',[75],'https://cinesrc.st'], ['play',[],'https://cinesrc.st']]);
-    sendEvent('play', 75);
+    assert.deepEqual(commands, [['seek',75,'https://bingeapi.st'], ['play',undefined,'https://bingeapi.st']]);
+    sendEvent('time', 75);
+    sendEvent('play', null);
 
     commands.length = 0;
     party = {...party, position:80, is_playing:false};
     await app.run('pollWatchParty()');
-    assert.deepEqual(commands, [['pause',[],'https://cinesrc.st'], ['seek',[80],'https://cinesrc.st']]);
+    assert.deepEqual(commands, [['pause',undefined,'https://bingeapi.st'], ['seek',80,'https://bingeapi.st']]);
     assert.equal(app.element('#player-frame').innerHTML, partyFrame);
-    sendEvent('pause', 80);
+    sendEvent('pause', null);
     await app.run('leaveWatchParty()');
     assert.equal(app.element('#player').open, false);
     assert.deepEqual(JSON.parse(storage.get('void.playback.v1')), saved);
@@ -1645,12 +1750,7 @@ test('a signed-in viewer can see a new profile invitation and join it from the c
     assert.equal(guest.element('#party-invitations').hidden, true);
 
     await host.run("openPlayer('movie:42'); startWatchParty()");
-    host.element('#party-invite').listeners.click();
-    assert.match(host.element('#party-invite-profile').innerHTML, /value="guest"/);
-    assert.doesNotMatch(host.element('#party-invite-profile').innerHTML, /value="joen"/);
-    host.element('#party-invite-profile').value = 'guest';
-    await host.element('#party-invite-form').listeners.submit({preventDefault() {}});
-    assert.equal(host.element('#party-invite-status').textContent, 'Invitation sent.');
+    await host.run("quickInviteProfile('guest')");
 
     const poll = [...guest.timers.values()].find(timer => timer.delay === 15000);
     await poll.callback();
@@ -1659,15 +1759,13 @@ test('a signed-in viewer can see a new profile invitation and join it from the c
     assert.equal(guest.element('#party-invitations').hidden, true);
     guest.element('#profile-menu').hidden = true;
     const bell = guest.element('#party-notification-toggle');
-    bell.listeners.pointerenter({pointerType:'mouse'});
-    assert.equal(guest.element('#party-invitations').hidden, false);
-    guest.element('#party-notifications').listeners.pointerleave({pointerType:'mouse'});
-    assert.equal(guest.element('#party-invitations').hidden, true);
+    assert.equal(bell.listeners.pointerenter, undefined);
     bell.listeners.click();
     assert.equal(guest.element('#party-invitations').hidden, false);
     assert.match(guest.element('#party-invitations-list').innerHTML, /Party Movie.*Invited by Joen/);
     await guest.element('#party-invitations-list').listeners.click({target:{closest:() => ({dataset:{partyJoin:party.code}})}});
-    assert.match(guest.element('#player-frame').innerHTML, /continueprompt=false.*t=42/);
+    assert.match(guest.element('#player-frame').innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42.*resume=0/);
+    assert.equal(guest.run('sourceSession.position'), 42);
     assert.equal(guest.element('#party-invitations').hidden, true);
     assert.equal(guest.element('#party-invitation-count').hidden, true);
 });
@@ -1745,7 +1843,7 @@ test('watch party drawer renders live participants and supports quick-invite chi
     assert.equal(app.element('#party-drawer').hidden, false);
     assert.equal(app.element('#party-drawer-count').textContent, '2');
     assert.match(app.element('#party-roster').innerHTML, /Joen \(You\).*Host · Controlling playback/);
-    assert.match(app.element('#party-roster').innerHTML, /Guest.*Synced · Following host/);
+    assert.match(app.element('#party-roster').innerHTML, /Guest.*Synced · 00:15/);
     await app.run("quickInviteProfile('guest')");
     assert.deepEqual(invited, ['guest']);
 });
@@ -1764,8 +1862,41 @@ test('viewers can join a watch party by room code or full invite URL from the in
     assert.match(app.element('#live-parties-cards').innerHTML, /Severance.*Hosted by Joen/);
     app.element('#party-code-input').value = 'https://the-void.local/?party=ROOM123456';
     await app.element('#party-code-form').listeners.submit({preventDefault() {}});
-    assert.match(app.element('#player-frame').innerHTML, /embed\/movie\/42.*t=30/);
+    assert.match(app.element('#player-frame').innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42.*resume=0/);
+    assert.equal(app.run('sourceSession.position'), 30);
     assert.equal(app.element('#party-code-input').value, '');
+});
+
+test('switching non-anime players toggles between BingeAPI primary and CineSrc backup while preserving position and commands', async () => {
+    const app = await sourcePlayer();
+    const frame = app.element('#player-frame');
+    const button = app.element('#switch-anime-player');
+    assert.match(frame.innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42/);
+    assert.equal(button.textContent, 'Having trouble? Switch to backup player');
+    app.send('play', {currentTime: 95, duration: 600});
+    button.listeners.click();
+    assert.match(frame.innerHTML, /https:\/\/cinesrc\.st\/embed\/movie\/42.*autoplay=true.*continueprompt=false.*t=95/);
+    assert.equal(button.textContent, 'Switch to primary player');
+    assert.equal(app.element('#playback-provider').textContent, 'Using backup stream player.');
+    assert.equal(app.element('#player-connection').href, 'https://cinesrc.st');
+
+    // Primary events are ignored while backup is active; backup commands target CineSrc
+    app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:10}})");
+    assert.equal(app.run('latestPlaybackTime.position'), 95);
+    const backupCommands = [];
+    app.element('#cinesrc-player').contentWindow.postMessage = (message, origin) => backupCommands.push([message.type, message.command, Array.from(message.args), origin]);
+    app.run("sendPlayerCommand('seek', [210])");
+    assert.deepEqual(backupCommands, [['cinesrc:command', 'seek', [210], 'https://cinesrc.st']]);
+    app.run("handlePlayerMessage({origin:playerBackupOrigin,source:$('#cinesrc-player').contentWindow,data:{type:'cinesrc:play',currentTime:210,duration:600}})");
+
+    // Switch back to BingeAPI primary -> preserves 210s via pendingSeek and resets on next openPlayer
+    button.listeners.click();
+    assert.match(frame.innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42.*autoplay=1.*resume=0/);
+    assert.equal(app.run('sourceSession.pendingSeek'), 210);
+    assert.equal(button.textContent, 'Having trouble? Switch to backup player');
+    assert.equal(app.element('#player-connection').href, 'https://bingeapi.st');
+    await app.run("openPlayer('movie:42')");
+    assert.match(frame.innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42/);
 });
 
 test('clicking a direct Watch Party CTA opens the player and starts a watch party room immediately', async () => {
@@ -1796,8 +1927,8 @@ test('season dropdown includes episode counts and only loads a changed season', 
     await app.run("openPlayer('tv:42')");
     assert.equal(seasonCalls, 1);
     const dropdown = app.element('#player-season');
-    assert.match(dropdown.innerHTML, /<option value="1">Season 1 \(3\)<\/option>/);
-    assert.match(dropdown.innerHTML, /<option value="2">Season 2 \(2\)<\/option>/);
+    assert.match(dropdown.innerHTML, /<option value="1">Season 1 \(3 episodes\)<\/option>/);
+    assert.match(dropdown.innerHTML, /<option value="2">Season 2 \(2 episodes\)<\/option>/);
     assert.equal(dropdown.value,'1');
 
     dropdown.listeners.change();
@@ -1811,9 +1942,13 @@ test('season dropdown includes episode counts and only loads a changed season', 
     assert.match(app.element('#episode-tiles').innerHTML, /S2 Pilot/);
 });
 
-test('TV on-screen profile PIN keypad hides during sign-out confirmation and supports clear/backspace', async () => {
+test('TV on-screen profile PIN keypad hides on desktop/mobile, shows on TV, hides during sign-out, and supports clear/backspace', async () => {
     const app = setup(async () => response([]));
     await settle();
+    app.run("selectProfile('joen')");
+    assert.equal(app.element('#entry-pin-keypad').hidden, true);
+
+    app.element('#entry-pin').inputMode = 'none';
     app.run("selectProfile('joen')");
     assert.equal(app.element('#entry-pin-keypad').hidden, false);
     app.element('#entry-pin').value = '45678';
@@ -1831,6 +1966,153 @@ test('TV on-screen profile PIN keypad hides during sign-out confirmation and sup
     app.element('#entry-pin').value = '99';
     app.element('#entry-pin-clear').listeners.click();
     assert.equal(app.element('#entry-pin').value, '');
+});
+
+test('top-layer toast uses showPopover and hidePopover without style.display toggling', async () => {
+    const app = setup(async () => response([]));
+    await settle();
+    let opened = 0, closed = 0;
+    const toast = app.element('#toast');
+    toast.classList = {add() {}, remove() {}};
+    toast.showPopover = () => { opened++; };
+    toast.hidePopover = () => { closed++; };
+    app.run("notify('Saved to My list')");
+    assert.equal(opened, 1);
+    assert.equal(toast.style.display, undefined);
+    const timer = [...app.timers.values()].find(t => t.delay === 3800);
+    assert.ok(timer);
+    timer.callback();
+    assert.equal(closed, 1);
+});
+
+test('two-step End party confirmation and guest leave warning prevent accidental exits', async () => {
+    let deleteCalls = 0;
+    const movie = title('movie:42','Arcane');
+    const party = {code:'ROOM1234', host_profile_id:'joen', host_name:'Joen', is_host:true, title_key:movie.id, title:movie, position:120, is_playing:true, members:[{id:'joen',name:'Joen'},{id:'guest',name:'Guest'}]};
+    const app = setup(async (url, options = {}) => {
+        if (url === '/party') return {ok:true, json:async () => ({party})};
+        if (url === '/party/ROOM1234' && options.method === 'DELETE') { deleteCalls++; return {ok:true, json:async () => ({ended:true})}; }
+        if (url === '/party/ROOM1234') return {ok:true, json:async () => ({party:{...party, is_host:false}})};
+        return response([movie]);
+    }, new Map([['void.active',JSON.stringify('joen')]]));
+    await settle();
+    await signInRememberedProfile(app);
+    await app.run("openPlayer('movie:42'); startWatchParty()");
+    app.element('#party-end').listeners.click();
+    assert.equal(deleteCalls, 0);
+    assert.equal(app.element('#party-end-confirm').hidden, false);
+    assert.match(app.element('#party-end-confirm-text').textContent, /End for all 2 viewers\?/);
+    app.element('#party-end-keep').listeners.click();
+    assert.equal(app.element('#party-end-confirm').hidden, true);
+    assert.equal(deleteCalls, 0);
+    app.element('#party-end').listeners.click();
+    await app.element('#party-end-yes').listeners.click();
+    assert.equal(deleteCalls, 1);
+    assert.equal(app.element('#party-bar').hidden, true);
+
+    await app.run("joinWatchParty('ROOM1234')");
+    app.element('#close-player').listeners.click();
+    assert.equal(app.element('#party-leave-confirm').open, true);
+    assert.equal(app.element('#player').open, true);
+    app.element('#party-leave-stay').listeners.click();
+    assert.equal(app.element('#party-leave-confirm').open, false);
+    assert.equal(app.element('#player').open, true);
+    app.element('#close-player').listeners.click();
+    app.element('#party-leave-yes').listeners.click();
+    await settle();
+    assert.equal(app.element('#player').open, false);
+});
+
+test('429 PIN lockout starts countdown and superadmin closes cleanly when not signed in or when logout fails', async () => {
+    let logoutCalls = 0;
+    const app = setup(async (url, options = {}) => {
+        if (url === '/superadmin/logout') { logoutCalls++; return {ok:false, status:503, json:async () => ({})}; }
+        return response([]);
+    });
+    await settle();
+    app.element('#admin-workspace').hidden = true;
+    app.element('#superadmin').open = true;
+    await app.element('#superadmin-close').listeners.click();
+    assert.equal(logoutCalls, 0);
+    assert.equal(app.element('#superadmin').open, false);
+
+    app.element('#admin-workspace').hidden = false;
+    app.element('#superadmin').open = true;
+    await app.element('#superadmin-close').listeners.click();
+    assert.equal(logoutCalls, 1);
+    assert.equal(app.element('#superadmin').open, false);
+
+    app.run("selectProfile('joen'); startPinLockout(48)");
+    assert.equal(app.element('#confirm-profile-transition').disabled, true);
+    assert.equal(app.element('#confirm-profile-transition').textContent, 'Unlock (48s)');
+    assert.match(app.element('#profile-transition-error').textContent, /00:48/);
+});
+
+test('search debounce shows loading state without empty flash, clear button resets, and Discover genre filter collapses hero', async () => {
+    const app = setup(async () => response([title('movie:42','Dune: Part Two')]));
+    await settle();
+    await signInRememberedProfile(app);
+    assert.equal(app.element('#live-parties-strip').hidden, true);
+    app.element('#search').value = 'zxyq99';
+    app.element('#search').listeners.input({target:app.element('#search')});
+    assert.equal(app.element('#search-clear').hidden, false);
+    assert.match(app.element('#catalog').innerHTML, /Searching catalog for/);
+    assert.doesNotMatch(app.element('#catalog').innerHTML, /No titles match/);
+    app.element('#search-clear').listeners.click();
+    assert.equal(app.element('#search').value, '');
+    assert.equal(app.element('#search-clear').hidden, true);
+
+    app.run("genre = 'Sci-Fi'; render()");
+    assert.equal(app.element('.hero').hidden, true);
+    assert.equal(app.element('#section-title').textContent, 'Sci-Fi — Movies & Series');
+    assert.equal(app.element('#clear-genre-filter').hidden, false);
+});
+
+test('temporary reset PIN login hides current PIN field during forced PIN change', async () => {
+    let sentBody = null;
+    const app = setup(async () => response([]));
+    await settle();
+    app.database.mustChangePin = true;
+    const origFetch = app.run('fetch');
+    app.run(`const __f = fetch; fetch = async (u, o = {}) => { if (u.endsWith('/pin')) globalThis.__pinBody = JSON.parse(o.body); return __f(u, o); }`);
+    await app.run("selectProfile('joen'); $('#entry-pin').value = '4567'; confirmProfileTransition()");
+    assert.equal(app.element('#pin-settings').open, true);
+    assert.equal(app.element('#current-pin-label').hidden, true);
+    app.element('#changed-pin').value = '5678';
+    app.element('#changed-pin-confirm').value = '5678';
+    await app.element('#change-pin-form').listeners.submit({preventDefault() {}});
+    assert.equal(app.run('activeProfile.id'), 'joen');
+    assert.equal(app.run('globalThis.__pinBody.current_pin'), undefined);
+});
+
+test('changing PIN, editing/creating profiles, and switching profiles show top-layer toast notifications', async () => {
+    const app = setup(async url => url === '/superadmin/pin' ? {ok:true, json:async () => ({changed:true})} : response([]));
+    await settle();
+    await app.run("selectProfile('joen'); $('#entry-pin').value = '4567'; confirmProfileTransition()");
+    assert.equal(app.element('#toast').textContent, 'Watching as Joen.');
+
+    app.element('#profile-edit').listeners.click();
+    app.element('#new-name').value = 'Joen Updated';
+    app.element('#avatar-choice').value = 'moon';
+    await app.element('#add-profile').listeners.submit({preventDefault() {}});
+    assert.equal(app.element('#toast').textContent, 'Profile updated.');
+
+    app.element('#profile-change-pin').listeners.click();
+    app.element('#current-pin').value = '4567';
+    app.element('#changed-pin').value = '8899';
+    app.element('#changed-pin-confirm').value = '8899';
+    await app.element('#change-pin-form').listeners.submit({preventDefault() {}});
+    assert.equal(app.element('#toast').textContent, 'Your PIN has been changed.');
+
+    app.element('#profile-signout').listeners.click();
+    await app.run('confirmProfileTransition()');
+    assert.equal(app.element('#toast').textContent, 'Signed out of Joen Updated.');
+
+    app.element('#admin-current-pin').value = '123456';
+    app.element('#admin-new-pin').value = '654321';
+    app.element('#admin-confirm-pin').value = '654321';
+    await app.element('#admin-pin-form').listeners.submit({preventDefault() {}});
+    assert.equal(app.element('#toast').textContent, 'Superadmin PIN changed.');
 });
 
 test('header stays transparent at the top of Discover and turns translucent on scroll or non-hero views', async () => {

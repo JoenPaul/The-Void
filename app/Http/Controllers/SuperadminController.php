@@ -84,11 +84,12 @@ class SuperadminController extends Controller
     public function resetPin(Request $request, string $profile): JsonResponse
     {
         $this->authorize($request);
+        $temporaryPin = str_pad((string) random_int(0, 9999), 4, '0', STR_PAD_LEFT);
         $updated = DB::table('viewer_profiles')->where('id', $profile)->update([
-            'pin_hash' => Hash::make('123'), 'must_change_pin' => true, 'updated_at' => now(),
+            'pin_hash' => Hash::make($temporaryPin), 'must_change_pin' => true, 'updated_at' => now(),
         ]);
         abort_unless($updated, 404);
 
-        return response()->json(['reset' => true]);
+        return response()->json(['reset' => true, 'temporary_pin' => $temporaryPin]);
     }
 }

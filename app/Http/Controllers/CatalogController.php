@@ -28,24 +28,28 @@ class CatalogController extends Controller
             'Soap' => 10766, 'Talk' => 10767, 'War & Politics' => 10768, 'Western' => 37],
     ];
 
+    private const array PRIMARY_GENRES = ['All', 'Action', 'Sci-Fi', 'Drama', 'Comedy', 'Thriller', 'Anime'];
+
     /** @return list<string> */
     public static function genreLabels(string $type = 'all'): array
     {
-        if ($type === 'movie') {
-            return ['All', 'Anime', ...array_keys(self::GENRES['movie'])];
-        }
-        if ($type === 'tv') {
-            return ['All', 'Anime', 'Sci-Fi', 'Fantasy', 'Action', 'Adventure', ...array_keys(self::GENRES['tv'])];
-        }
+        $pool = match ($type) {
+            'movie' => ['All', 'Anime', ...array_keys(self::GENRES['movie'])],
+            'tv' => ['All', 'Anime', 'Action', 'Sci-Fi', 'Adventure', 'Fantasy', ...array_values(array_diff(array_keys(self::GENRES['tv']), ['Sci-Fi & Fantasy', 'Action & Adventure']))],
+            default => ['All', 'Anime', ...array_values(array_diff(array_unique([...array_keys(self::GENRES['movie']), ...array_keys(self::GENRES['tv'])]), ['Sci-Fi & Fantasy', 'Action & Adventure']))],
+        };
 
-        return ['All', 'Anime', ...array_values(array_unique([...array_keys(self::GENRES['movie']), ...array_keys(self::GENRES['tv'])]))];
+        return array_values(array_unique([
+            ...array_values(array_intersect(self::PRIMARY_GENRES, $pool)),
+            ...$pool,
+        ]));
     }
 
     public function __invoke(Request $request): JsonResponse
     {
         $data = $request->validate([
             'type' => ['sometimes', Rule::in(['all', 'movie', 'tv'])],
-            'genre' => ['sometimes', Rule::in(self::genreLabels())],
+            'genre' => ['sometimes', Rule::in([...self::genreLabels(), 'Sci-Fi & Fantasy', 'Action & Adventure'])],
             'q' => ['nullable', 'string', 'max:100'],
             'page' => ['sometimes', 'integer', 'min:1', 'max:500'],
             'collection' => ['sometimes', Rule::in(['popular', 'recent'])],

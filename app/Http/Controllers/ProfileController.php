@@ -144,6 +144,7 @@ class ProfileController extends Controller
             'genres.*' => ['string', 'max:50'],
             'rating' => ['required', 'string', 'max:8'],
             'image' => ['nullable', 'string', 'max:1000', 'regex:~^https://(image\.tmdb\.org|lumiere-a\.akamaihd\.net|upload\.wikimedia\.org|static\.tvmaze\.com)/[^\s]+$~'],
+            'backdrop' => ['nullable', 'string', 'max:1000', 'regex:~^https://image\.tmdb\.org/[^\s]+$~'],
             'description' => ['required', 'string', 'max:10000'],
             'source_url' => ['nullable', 'string', 'max:1000', 'regex:~^https://(en\.wikipedia\.org/wiki/|www\.tvmaze\.com/shows/|www\.themoviedb\.org/(movie|tv)/)[^\s]+$~'],
         ]);

@@ -1,8 +1,10 @@
-const playerOrigin = 'https://cinesrc.st';
+const playerOrigin = 'https://bingeapi.st';
+const playerBackupOrigin = 'https://cinesrc.st';
 const animeOrigin = 'https://aniembed.se';
 const animeBackupOrigin = 'https://anisrc.ru';
 const animeCooldownKey = 'void.aniembed.retryAt';
 const animeProviders = new Map([[animeOrigin,'AniEmbed'],[animeBackupOrigin,'AniSrc']]);
+let selectedPlayerOrigin = null;
 let selectedAnimeOrigin = null;
 let sourceSession = null;
 const animeCooldown = 10 * 60 * 1000;
@@ -17,6 +19,7 @@ let partyPollRequest = null, partyStateWrite = Promise.resolve();
 let partyInvitations = [], invitationPollTimer = null, invitationPollController = null;
 let invitationPanelPinned = false, renderedInvitationList = '';
 let invitedProfileIds = new Set(), invitedPartyCode = null;
+let partyEndConfirming = false, partyReconnectAttempts = 0, mobilePlayerTab = 'participants';
 
 try {
     for (let index = localStorage.length - 1; index >= 0; index--) {
@@ -30,16 +33,125 @@ try {
     if (partyParam && /^[A-Za-z0-9]{6,24}$/.test(partyParam)) pendingPartyCode = partyParam;
 } catch {}
 
+function formatClock(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const hrs = Math.floor(seconds / 3600);
+    const mins = Math.floor((seconds % 3600) / 60);
+    const secs = String(seconds % 60).padStart(2, '0');
+    return hrs ? `${hrs}:${String(mins).padStart(2, '0')}:${secs}` : `${String(mins).padStart(2, '0')}:${secs}`;
+}
+
+const episodeDateFormat = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', year:'numeric'});
+function formatEpisodeDate(raw) {
+    if (!raw || typeof raw !== 'string') return '';
+    const parsed = new Date(raw + (raw.includes('T') ? '' : 'T00:00:00Z'));
+    return Number.isNaN(parsed.getTime()) ? raw : episodeDateFormat.format(parsed);
+}
+
 const playbackProgress = () => {
     const progress = read('void.playback.v1', {});
     return progress && typeof progress === 'object' && !Array.isArray(progress) ? progress : {};
 };
 function playerProgressKey() { return playbackProfileId + ':' + playbackTitle.id; }
+
+function hidePlaybackRecovery() {
+    if ($('#playback-recovery')) $('#playback-recovery').hidden = true;
+    $('#retry-player').hidden = true;
+    if ($('#recovery-switch-player')) $('#recovery-switch-player').hidden = true;
+}
+
+function showPlaybackRecovery(message) {
+    const pos = Math.floor(latestPlaybackTime?.position || 0);
+    const timeLabel = pos > 0 ? formatClock(pos) : '';
+    if ($('#playback-recovery')) $('#playback-recovery').hidden = false;
+    if ($('#playback-recovery-text')) {
+        $('#playback-recovery-text').textContent = message || (timeLabel
+            ? `Your playback position (${timeLabel}) is saved. Switch to the backup player or reload this stream without losing your place.`
+            : 'Switch to the backup player or reload this stream.');
+    }
+    const retryBtn = $('#retry-player');
+    retryBtn.hidden = false;
+    retryBtn.textContent = timeLabel ? `Reload at ${timeLabel}` : 'Try again';
+    const switchBtn = $('#recovery-switch-player');
+    if (switchBtn) {
+        const canSwitch = isAnime()
+            ? Boolean(sourceSession?.match && !sourceSession.mapping?.signal?.aborted)
+            : Boolean(playbackData && sourceSession?.origin);
+        const onBackup = isAnime()
+            ? sourceSession?.origin === animeBackupOrigin
+            : sourceSession?.origin === playerBackupOrigin;
+        switchBtn.hidden = !canSwitch;
+        switchBtn.textContent = onBackup ? 'Switch to primary player' : 'Switch to backup player';
+    }
+}
+
+function setPartyEndConfirm(open) {
+    partyEndConfirming = Boolean(open && activeParty?.is_host);
+    if ($('#party-end-confirm')) $('#party-end-confirm').hidden = !partyEndConfirming;
+    if ($('#party-end')) $('#party-end').hidden = partyEndConfirming;
+    if (partyEndConfirming && $('#party-end-confirm-text')) {
+        const count = Array.isArray(activeParty?.members) && activeParty.members.length ? activeParty.members.length : 1;
+        $('#party-end-confirm-text').textContent = `End for all ${count} ${count === 1 ? 'viewer' : 'viewers'}?`;
+    }
+}
+
+function setPartyReconnecting(attempts) {
+    partyReconnectAttempts = attempts;
+    const banner = $('#party-reconnecting');
+    if (!banner) return;
+    banner.hidden = !activeParty || attempts <= 0;
+    if (!banner.hidden && $('#party-reconnecting-text')) {
+        const owner = activeParty.is_host ? 'your' : `${activeParty.host_name}’s`;
+        $('#party-reconnecting-text').textContent = `Connection lost · Reconnecting to ${owner} Watch Party (attempt ${attempts})…`;
+    }
+}
+
+function syncMobilePlayerTabs() {
+    const tabs = $('#mobile-player-tabs');
+    const workspace = $('.player-workspace');
+    if (!tabs || !workspace) return;
+    const hasParty = Boolean(activeParty);
+    const hasEpisodes = Boolean(playbackData?.type === 'tv' && !$('#episode-controls').hidden);
+    tabs.hidden = !(hasParty && hasEpisodes);
+    if (!hasParty && hasEpisodes) mobilePlayerTab = 'episodes';
+    else if (hasParty && !hasEpisodes) mobilePlayerTab = 'participants';
+    workspace.dataset.mobileTab = tabs.hidden ? '' : mobilePlayerTab;
+    $('#tab-participants')?.setAttribute('aria-selected', String(mobilePlayerTab === 'participants'));
+    $('#tab-episodes')?.setAttribute('aria-selected', String(mobilePlayerTab === 'episodes'));
+    if ($('#mobile-episode-count')) {
+        $('#mobile-episode-count').textContent = seasonEpisodes.length ? `(${seasonEpisodes.length})` : '';
+    }
+}
+
+function requestGuestLeave() {
+    if (!activeParty || activeParty.is_host) return;
+    if ($('#party-leave-title')) $('#party-leave-title').textContent = `Leave ${activeParty.host_name}’s Watch Party?`;
+    if ($('#party-leave-description')) {
+        $('#party-leave-description').textContent = `Closing the player will disconnect you from room #${activeParty.code}. You can rejoin any time while the host is watching.`;
+    }
+    if ($('#party-leave-confirm') && typeof $('#party-leave-confirm').showModal === 'function') {
+        $('#party-leave-confirm').showModal();
+    } else {
+        closePlayer(true);
+    }
+}
+
+function requestClosePlayer() {
+    if (activeParty && !activeParty.is_host) {
+        requestGuestLeave();
+        return;
+    }
+    closePlayer(true);
+}
+
 function closePlayer(leaveParty = true) {
     if (document.fullscreenElement === $('#player-screen')) document.exitFullscreen().catch(() => {});
     clearTimeout(sourceSession?.animeTimeout);
     sourceSession?.mapping?.abort();
     sourceSession = null;
+    setPartyEndConfirm(false);
+    hidePlaybackRecovery();
+    if ($('#party-leave-confirm')?.open) $('#party-leave-confirm').close();
     if (activeParty?.is_host && playbackData && playbackPlaying) pushPartyState(null, false);
     persistPlaybackProgress(false, true);
     playbackVersion++;
@@ -52,9 +164,10 @@ function closePlayer(leaveParty = true) {
     seasonEpisodes = [];
     if (leaveParty && activeParty && !activeParty.is_host) leaveWatchParty();
 }
+
 async function openPlayer(id, partyProgress = null) {
     if (activeParty && !activeParty.is_host && !partyProgress) {
-        notify('Only the watch party admin can change the movie. Leave the party first to watch on your own.');
+        notify('Only the watch party host can change the movie. Leave the party first to watch on your own.');
         if (!$('#player').open) $('#player').showModal();
         return;
     }
@@ -68,12 +181,13 @@ async function openPlayer(id, partyProgress = null) {
     seasonEpisodes = [];
     playbackController = new AbortController();
     playbackTitle = movie;
+    selectedPlayerOrigin = null;
     selectedAnimeOrigin = null;
     $('#playback-provider').textContent = playbackCredit(movie);
     playbackProfileId = activeProfile.id;
     playbackData = null;
     resetEpisodeControls();
-    $('#player-connection').href = isAnime() ? preferredAnimeOrigin() : playerOrigin;
+    $('#player-connection').href = isAnime() ? preferredAnimeOrigin() : preferredPlayerOrigin();
     $('#player-connection').rel = 'preconnect';
     sourceSession = null;
     latestPlaybackTime = null;
@@ -83,19 +197,20 @@ async function openPlayer(id, partyProgress = null) {
     $('#player-frame').innerHTML = '';
     $('#episode-controls').hidden = true;
     renderPartyBar();
+    syncMobilePlayerTabs();
     if ($('#details').open) $('#details').close();
     if (!$('#player').open) $('#player').showModal();
     try {
         const resumeProgress = partyProgress || playbackProgress()[playerProgressKey()];
         if (/^movie:[1-9][0-9]{0,9}$/.test(id)) {
-            playbackData = {type:'movie',id:id.slice(6),seasons:[]};
+            playbackData = {type:'movie', id:id.slice(6), seasons:[]};
             mountPlayer(resumeProgress);
             if (activeParty?.is_host && !applyingPartyState) await pushPartyState();
             return;
         }
-        const mapping = fetch('/playback/' + encodeURIComponent(id), {headers:{Accept:'application/json'},signal:playbackController.signal});
+        const mapping = fetch('/playback/' + encodeURIComponent(id), {headers:{Accept:'application/json'}, signal:playbackController.signal});
         const expectedSeason = Number.isInteger(resumeProgress?.season) && resumeProgress.season >= 0 && resumeProgress.season <= 1000 ? resumeProgress.season : 1;
-        const pendingSeason = /^tv:[1-9][0-9]{0,9}$/.test(id) ? requestSeason(id.slice(3),expectedSeason) : null;
+        const pendingSeason = /^tv:[1-9][0-9]{0,9}$/.test(id) ? requestSeason(id.slice(3), expectedSeason) : null;
         const response = await mapping;
         if (!response.ok) throw new Error('Playback matching unavailable');
         const data = await response.json();
@@ -104,14 +219,15 @@ async function openPlayer(id, partyProgress = null) {
         playbackData = data;
         if (data.type === 'tv') {
             if (!data.seasons.length || data.seasons.some(season => !Number.isInteger(season.number) || season.number < 0 || !Number.isInteger(season.episodes) || season.episodes < 1 || season.episodes > 5000)) throw new Error('Invalid seasons');
-            $('#player-season').innerHTML = data.seasons.map(season => `<option value="${season.number}">${escapeHtml(season.name || 'Season ' + season.number)} (${season.episodes})</option>`).join('');
+            $('#player-season').innerHTML = data.seasons.map(season => `<option value="${season.number}">${escapeHtml(season.name || 'Season ' + season.number)} (${season.episodes} ${season.episodes === 1 ? 'episode' : 'episodes'})</option>`).join('');
             const resumeSeason = data.seasons.find(season => season.number === resumeProgress?.season);
             if (partyProgress && !resumeSeason) throw new Error('Party season unavailable');
             playbackSeason = (resumeSeason || data.seasons.find(season => season.number > 0) || data.seasons[0]).number;
             $('#player-season').value = String(playbackSeason);
             $('#episode-controls').hidden = false;
             renderPartyBar();
-            await loadSeasonEpisodes(resumeProgress,true,false,pendingSeason);
+            syncMobilePlayerTabs();
+            await loadSeasonEpisodes(resumeProgress, true, false, pendingSeason);
         } else {
             mountPlayer(resumeProgress);
             if (activeParty?.is_host && !applyingPartyState) await pushPartyState();
@@ -121,9 +237,10 @@ async function openPlayer(id, partyProgress = null) {
         episodeController?.abort();
         playbackData = null;
         $('#player-status').textContent = 'We couldn’t prepare this title. Please try again later.';
-        $('#retry-player').hidden = false;
+        showPlaybackRecovery('We couldn’t prepare this title. Reload to try again.');
     }
 }
+
 function selectedSeason() { return playbackData.seasons.find(season => season.number === Number($('#player-season').value)); }
 function requestSeason(series, season) {
     episodeController?.abort();
@@ -133,6 +250,7 @@ function requestSeason(series, season) {
     }).catch(() => null);
     return {series:String(series), season, response};
 }
+
 async function loadSeasonEpisodes(progress = null, autoPlay = false, keepPlayer = false, pending = null) {
     if (playbackData?.type !== 'tv') return false;
     const season = selectedSeason();
@@ -155,7 +273,7 @@ async function loadSeasonEpisodes(progress = null, autoPlay = false, keepPlayer 
     $('#episode-count').textContent = 'Loading episodes…';
     $('#episode-message').textContent = '';
     replaceChangedMarkup($('#episode-tiles'), '');
-    $('#episode-tiles').setAttribute('aria-busy','true');
+    $('#episode-tiles').setAttribute('aria-busy', 'true');
     $('#retry-episodes').hidden = true;
     try {
         const response = await request.response;
@@ -165,7 +283,9 @@ async function loadSeasonEpisodes(progress = null, autoPlay = false, keepPlayer 
         if (data.season !== season.number || !Array.isArray(data.episodes) || data.episodes.length > 5000
             || data.episodes.some(episode => !Number.isInteger(episode.number) || episode.number < 1 || episode.number > 5000)) throw new Error('Invalid episodes');
         seasonEpisodes = data.episodes;
-        $('#episode-count').textContent = `${seasonEpisodes.length} listed`;
+        $('#episode-count').textContent = playbackEpisode > 0
+            ? `Episode ${playbackEpisode} of ${seasonEpisodes.length}`
+            : `${seasonEpisodes.length} ${seasonEpisodes.length === 1 ? 'episode' : 'episodes'}`;
         if (autoPlay && seasonEpisodes.length) {
             const resume = progress?.season === season.number && seasonEpisodes.find(episode => episode.number === progress.episode);
             if (!resume && activeParty && !activeParty.is_host) {
@@ -173,35 +293,53 @@ async function loadSeasonEpisodes(progress = null, autoPlay = false, keepPlayer 
                 $('#player-status').textContent = 'The host’s episode is unavailable.';
                 return false;
             }
-            playSelectedEpisode(resume ? resume.number : seasonEpisodes[0].number,progress, true);
+            playSelectedEpisode(resume ? resume.number : seasonEpisodes[0].number, progress, true);
         } else {
             renderEpisodeTiles();
             if (!seasonEpisodes.length && !keepPlayer) $('#player-status').textContent = 'No episodes are listed for this season.';
         }
+        syncMobilePlayerTabs();
         return true;
     } catch (error) {
         if (version !== episodeRequestVersion || playerVersion !== playbackVersion || error.name === 'AbortError') return false;
         $('#episode-count').textContent = 'Episode information unavailable';
-        $('#episode-message').textContent = 'Couldn’t check the episode release dates. Please try again.';
+        $('#episode-message').textContent = 'Couldn’t check the episode list. Please try again.';
         $('#retry-episodes').hidden = false;
         return false;
     } finally {
-        if (version === episodeRequestVersion && playerVersion === playbackVersion) $('#episode-tiles').setAttribute('aria-busy','false');
+        if (version === episodeRequestVersion && playerVersion === playbackVersion) $('#episode-tiles').setAttribute('aria-busy', 'false');
     }
 }
+
 function renderEpisodeTiles() {
     const locked = Boolean(activeParty && !activeParty.is_host);
-    const markup = seasonEpisodes.map(episode => `<button class="episode-tile" data-episode="${episode.number}" aria-pressed="${episode.number === playbackEpisode}" ${locked ? 'disabled' : ''}><span class="episode-number">EP ${String(episode.number).padStart(2, '0')}${episode.number === playbackEpisode ? ' · CURRENT' : ''}</span><strong>${escapeHtml(episode.name || 'Episode ' + episode.number)}</strong><span class="episode-release">${episode.air_date ? 'Scheduled · ' + escapeHtml(episode.air_date) : 'Release date not announced'}</span></button>`).join('');
+    const todayIso = new Date().toISOString().slice(0, 10);
+    if (seasonEpisodes.length && playbackEpisode > 0) {
+        $('#episode-count').textContent = `Episode ${playbackEpisode} of ${seasonEpisodes.length} playing`;
+    }
+    const markup = seasonEpisodes.map(episode => {
+        const upcoming = episode.released === false || (typeof episode.air_date === 'string' && episode.air_date > todayIso);
+        const isCurrent = episode.number === playbackEpisode;
+        const formattedDate = formatEpisodeDate(episode.air_date);
+        const releaseLabel = formattedDate
+            ? (upcoming ? `Airs · ${formattedDate}` : `Aired · ${formattedDate}${isCurrent ? ' · Playing' : ''}`)
+            : (isCurrent ? 'Playing' : 'Release date TBA');
+        return `<button type="button" class="episode-tile${upcoming ? ' episode-upcoming' : ''}" data-episode="${episode.number}" aria-pressed="${isCurrent}" ${locked ? 'disabled' : ''}><span class="episode-number">E${String(episode.number).padStart(2, '0')}</span><strong>${escapeHtml(episode.name || 'Episode ' + episode.number)}</strong><span class="episode-release">${escapeHtml(releaseLabel)}</span></button>`;
+    }).join('');
     replaceChangedMarkup($('#episode-tiles'), markup);
+    if (playbackTitle && playbackData?.type === 'tv' && playbackEpisode > 0) {
+        $('#player-title').textContent = `${playbackTitle.title} · S${playbackSeason} E${playbackEpisode}`;
+    }
 }
+
 function playSelectedEpisode(number, progress, internalCall = false) {
     if (activeParty && !activeParty.is_host && !applyingPartyState && !internalCall) {
-        notify('Only the watch party admin can change the episode.');
+        notify('Only the watch party host can change the episode.');
         return;
     }
     const episode = seasonEpisodes.find(item => item.number === number);
     if (!episode || playbackData?.type !== 'tv') return;
-    persistPlaybackProgress(false,true);
+    persistPlaybackProgress(false, true);
     playbackEpisode = episode.number;
     $('#episode-message').textContent = '';
     mountPlayer(progress);
@@ -210,18 +348,19 @@ function playSelectedEpisode(number, progress, internalCall = false) {
         pushPartyState();
     }
 }
+
 async function navigatePlayerEpisode(season, episode, progress = null) {
     if (activeParty && !activeParty.is_host && !progress) return;
     if (!playbackData.seasons.some(item => item.number === season) || !Number.isInteger(episode)) return;
     const version = playbackVersion;
     if (season !== playbackSeason) {
-        persistPlaybackProgress(false,true);
+        persistPlaybackProgress(false, true);
         $('#player-season').value = String(season);
         if (!await loadSeasonEpisodes()) return;
     }
     if (version !== playbackVersion || season !== playbackSeason) return;
     if (!seasonEpisodes.some(item => item.number === episode)) {
-        persistPlaybackProgress(false,true);
+        persistPlaybackProgress(false, true);
         $('#player-frame').innerHTML = '';
         latestPlaybackTime = null;
         playbackStarted = false;
@@ -229,17 +368,20 @@ async function navigatePlayerEpisode(season, episode, progress = null) {
     }
     playSelectedEpisode(episode, progress, true);
 }
+
 function followPlayerEpisode(season, episode) {
     const target = playbackData.seasons.find(item => item.number === season);
     if (!target || !Number.isInteger(episode) || episode < 1 || episode > 5000) return;
     if (season === playbackSeason && episode === playbackEpisode) return;
-    persistPlaybackProgress(false,true);
+    persistPlaybackProgress(false, true);
     playbackEpisode = episode;
     latestPlaybackTime = null;
     lastProgressWrite = lastHistoryWrite = 0;
     playbackPlaying = playbackStarted = playerReady = false;
+    const origin = sourceSession?.origin || preferredPlayerOrigin();
     resetEpisodeControls();
-    sourceSession = {};
+    sourceSession = {origin};
+    updateSwitchPlayerButton(origin === playerOrigin);
     $('#episode-message').textContent = '';
     if (season !== playbackSeason) {
         $('#player-season').value = String(season);
@@ -249,6 +391,7 @@ function followPlayerEpisode(season, episode) {
     checkIntroMetadata();
     if (activeParty?.is_host) pushPartyState();
 }
+
 function introPreferenceKey() {
     return 'void.intro.v1:' + playbackProfileId + ':' + playbackData.id;
 }
@@ -256,7 +399,7 @@ function validIntroEnd(seconds) {
     return Number.isInteger(seconds) && seconds >= 30 && seconds <= 180 && seconds % 15 === 0;
 }
 function resetEpisodeControls() {
-    $('#retry-player').hidden = true;
+    hidePlaybackRecovery();
     $('#switch-anime-player').hidden = true;
     clearTimeout(sourceSession?.animeTimeout);
     sourceSession?.mapping?.abort();
@@ -264,6 +407,7 @@ function resetEpisodeControls() {
     $('#up-next').hidden = true;
     $('#intro-controls').hidden = true;
 }
+
 async function fetchIntroStatus(signal) {
     const response = await fetch(`/playback/tv/${playbackData.id}/season/${playbackSeason}/episode/${playbackEpisode}/intro`, {
         headers:{Accept:'application/json'}, signal,
@@ -271,6 +415,7 @@ async function fetchIntroStatus(signal) {
     if (response.status >= 500) throw new Error('Intro metadata temporarily unavailable');
     return response.ok ? response.json() : {status:'unknown'};
 }
+
 async function checkIntroMetadata(retry = true) {
     if (playbackData?.type !== 'tv' || (activeParty && !activeParty.is_host)) return;
     const session = sourceSession;
@@ -290,6 +435,7 @@ async function checkIntroMetadata(retry = true) {
         }
     }
 }
+
 function nearEpisodeEnd() {
     return playbackStarted && latestPlaybackTime?.duration > 20
         && latestPlaybackTime.duration - latestPlaybackTime.position <= 20;
@@ -315,22 +461,20 @@ function playNextEpisode() {
     $('#up-next').hidden = true;
     navigatePlayerEpisode(next.season, next.episode, {autoplay:true});
 }
-function playerIsFullscreen() {
-    const screen = document.fullscreenElement;
-    return Boolean(screen && (screen === $('#player-screen') || screen === $('#cinesrc-player')));
-}
+
 function activeIntro() {
     const intro = sourceSession?.intro;
     if (intro?.status === 'timed' && Number.isFinite(intro.start) && Number.isFinite(intro.end)
         && intro.start >= 0 && latestPlaybackTime?.position >= intro.start && latestPlaybackTime.position < intro.end
-        && intro.end < latestPlaybackTime.duration && playerIsFullscreen()) return intro;
+        && intro.end < latestPlaybackTime.duration) return intro;
 }
+
 function updateEpisodeControls() {
     const next = sourceSession?.origin === animeOrigin ? null : nextEpisodeTarget();
     const prompt = $('#up-next');
     if (prompt.hidden !== !next) prompt.hidden = !next;
     if (next) {
-        const text = `Next episode · ${Math.max(0,next.remaining)}s`;
+        const text = `Next episode · ${Math.max(0, next.remaining)}s`;
         if ($('#play-next').textContent !== text) $('#play-next').textContent = text;
     }
     const controls = $('#intro-controls');
@@ -347,16 +491,31 @@ function updateEpisodeControls() {
     if (controls.hidden !== !visible) controls.hidden = !visible;
     if (!visible) return;
     if ($('#intro-end').hidden !== Boolean(timed)) $('#intro-end').hidden = Boolean(timed);
+    const labelText = `Skip intro · ${formatClock(target)}`;
+    if ($('#skip-intro-label') && $('#skip-intro-label').textContent !== labelText) {
+        $('#skip-intro-label').textContent = labelText;
+    }
     const disabled = (!timed && !validIntroEnd(target)) || target <= latestPlaybackTime.position || target >= latestPlaybackTime.duration;
     if ($('#skip-intro').disabled !== disabled) $('#skip-intro').disabled = disabled;
 }
+
 function chooseResume(restart) {
     if ($('#resume-choice').hidden || !sourceSession || !playbackData) return;
     const progress = sourceSession.progress;
-    mountPlayer(restart ? {...progress,position:0} : progress, {resume:true});
+    mountPlayer(restart ? {...progress, position:0} : progress, {resume:true});
 }
 $('#resume-continue').addEventListener('click', () => chooseResume(false));
 $('#resume-restart').addEventListener('click', () => chooseResume(true));
+
+function preferredPlayerOrigin() {
+    return selectedPlayerOrigin || playerOrigin;
+}
+function updateSwitchPlayerButton(primary) {
+    const button = $('#switch-anime-player');
+    if (!button) return;
+    button.textContent = primary ? 'Having trouble? Switch to backup player' : 'Switch to primary player';
+    button.hidden = false;
+}
 function preferredAnimeOrigin() {
     if (selectedAnimeOrigin) return selectedAnimeOrigin;
     const now = Date.now();
@@ -379,35 +538,61 @@ function insertAnimePlayer(session, origin, autoplay, position) {
     const url = new URL(origin + (primary ? '/e/' : '/embed/anime/') + session.match.id + '/' + session.match.episode);
     const play = autoplay ? '1' : '0';
     url.search = new URLSearchParams(primary
-        ? {lang:'sub',autoplay:play,t:String(position),hasNext:'0',hasPrev:'0'}
-        : {theme:'royal',autoplay:play,autonext:'0',startAt:String(position)});
+        ? {lang:'sub', autoplay:play, t:String(position), hasNext:'0', hasPrev:'0'}
+        : {theme:'royal', autoplay:play, autonext:'0', startAt:String(position)});
     playbackPlaying = playbackStarted = playerReady = false;
     $('#up-next').hidden = true;
     $('#intro-controls').hidden = true;
     insertPlayer(url);
-    const button = $('#switch-anime-player');
-    button.textContent = primary ? 'Switch to AniSrc' : 'Switch to AniEmbed';
-    button.hidden = false;
+    updateSwitchPlayerButton(primary);
     if (primary && playbackData.type === 'movie') {
         session.animeTimeout = setTimeout(() => {
             if (!playerReady && !playbackStarted) useAnimeBackup(session);
         }, 5000);
     }
 }
-$('#switch-anime-player').addEventListener('click', () => {
+
+function toggleAnimePlayer() {
     if (!isAnime() || !sourceSession?.match || sourceSession.mapping.signal.aborted) return;
+    hidePlaybackRecovery();
     selectedAnimeOrigin = sourceSession.origin === animeOrigin ? animeBackupOrigin : animeOrigin;
     const position = Math.floor(latestPlaybackTime?.position ?? sourceSession.position);
     insertAnimePlayer(sourceSession, selectedAnimeOrigin, playbackPlaying, position);
-});
+}
+function toggleStreamPlayer() {
+    if (isAnime()) return toggleAnimePlayer();
+    if (!playbackData || !sourceSession?.origin) return;
+    hidePlaybackRecovery();
+    selectedPlayerOrigin = sourceSession.origin === playerOrigin ? playerBackupOrigin : playerOrigin;
+    const isGuest = Boolean(activeParty && !activeParty.is_host);
+    const position = Math.floor(latestPlaybackTime?.position ?? sourceSession.position ?? 0);
+    const resumeProgress = isGuest
+        ? guestPartyProgress(activeParty)
+        : {
+            ...(sourceSession.progress || {}),
+            position,
+            duration: latestPlaybackTime?.duration || sourceSession.duration || sourceSession.progress?.duration || 0,
+            season: playbackSeason,
+            episode: playbackEpisode,
+        };
+    mountPlayer(resumeProgress, {
+        resume: true,
+        introStatus: sourceSession.introStatus,
+        autoplayOverride: isGuest ? Boolean(activeParty.is_playing) : (playbackPlaying || sourceSession.autoplay),
+    });
+}
+$('#switch-anime-player').addEventListener('click', toggleStreamPlayer);
+$('#recovery-switch-player')?.addEventListener('click', toggleStreamPlayer);
+
 function animeUnavailable(session) {
     if (session !== sourceSession || !playbackData) return;
     clearTimeout(session.animeTimeout);
     session.mapping?.abort();
     $('#player-frame').innerHTML = '';
-    $('#player-status').textContent = 'Anime playback unavailable. Please try again.';
-    $('#retry-player').hidden = false;
+    $('#player-status').textContent = 'Playback unavailable. Please try again.';
+    showPlaybackRecovery('This stream could not be prepared right now. Reload to try again.');
 }
+
 async function mountAnime(session, autoplay, position) {
     const series = playbackData.type === 'tv';
     const path = [playbackData.type, playbackData.id, series ? playbackSeason : 1, series ? playbackEpisode : 1].join('/');
@@ -418,21 +603,65 @@ async function mountAnime(session, autoplay, position) {
     try {
         let match = playbackData.animeMapping?.path === path ? playbackData.animeMapping.match : null;
         if (!match) {
-            const response = await fetch('/playback/anime/' + path, {headers:{Accept:'application/json'},signal:session.mapping.signal});
+            const response = await fetch('/playback/anime/' + path, {headers:{Accept:'application/json'}, signal:session.mapping.signal});
             if (!response.ok) throw new Error('Anime unavailable');
             match = await response.json();
             if (session !== sourceSession || session.mapping.signal.aborted) return;
             if (!Number.isSafeInteger(match.id) || match.id < 1 || !Number.isSafeInteger(match.episode) || match.episode < 1) throw new Error('Invalid anime mapping');
-            playbackData.animeMapping = {path,match};
+            playbackData.animeMapping = {path, match};
         }
         clearTimeout(session.animeTimeout);
-        Object.assign(session, {match,autoplay,position});
+        Object.assign(session, {match, autoplay, position});
         insertAnimePlayer(session, preferredAnimeOrigin(), autoplay, position);
     } catch (error) {
         if (error.name !== 'AbortError') animeUnavailable(session);
     }
 }
-function mountPlayer(progress, {resume = false, introStatus} = {}) {
+
+function buildStreamUrl(origin, autoplay, startPosition, {isGuest, advance, resume}) {
+    if (origin === playerOrigin) {
+        const path = playbackData.type === 'tv'
+            ? `/embed/tv/${playbackData.id}/${playbackSeason}/${playbackEpisode}`
+            : `/embed/movie/${playbackData.id}`;
+        const url = new URL(origin + path);
+        url.searchParams.set('color', '7c3aed');
+        url.searchParams.set('autoplay', autoplay ? '1' : '0');
+        url.searchParams.set('autonext', '0');
+        url.searchParams.set('next', '0');
+        url.searchParams.set('episodes', '0');
+        url.searchParams.set('resume', '0');
+        if (playbackData.type === 'tv' || isGuest) url.searchParams.set('skip', '0');
+        return url;
+    }
+    const url = new URL(origin + '/embed/' + playbackData.type + '/' + playbackData.id);
+    url.searchParams.set('color', '#7c3aed');
+    url.searchParams.set('autoplay', String(autoplay));
+    if (isGuest || advance) url.searchParams.set('continueprompt', 'false');
+    url.searchParams.set('autonext', 'false');
+    url.searchParams.set('back', 'close');
+    if (playbackData.type === 'tv') {
+        url.searchParams.set('autoskip', 'false');
+        url.searchParams.set('s', String(playbackSeason));
+        url.searchParams.set('e', String(playbackEpisode));
+    }
+    if (isGuest || startPosition > 10 || (resume && startPosition)) url.searchParams.set('t', String(startPosition));
+    return url;
+}
+
+function flushPendingSeek() {
+    if (!sourceSession || sourceSession.origin !== playerOrigin || !Number.isFinite(sourceSession.pendingSeek) || sourceSession.pendingSeek <= 0) return false;
+    const rawTarget = sourceSession.pendingSeek;
+    const duration = sourceSession.duration || latestPlaybackTime?.duration || 0;
+    const target = duration > 5 ? Math.min(rawTarget, Math.floor(duration - 1)) : rawTarget;
+    sourceSession.pendingSeek = null;
+    if (target <= 0) return false;
+    sourceSession.seekingTo = target;
+    sourceSession.seekSentAt = Date.now();
+    sendPlayerCommand('seek', [target]);
+    return true;
+}
+
+function mountPlayer(progress, {resume = false, introStatus, autoplayOverride = null} = {}) {
     if (!playbackData) return;
     if (playbackData.type === 'tv') {
         playbackSeason = Number($('#player-season').value);
@@ -455,8 +684,8 @@ function mountPlayer(progress, {resume = false, introStatus} = {}) {
         && window.matchMedia('(max-width: 700px), (max-height: 500px), (pointer: coarse)').matches) {
         const hours = Math.floor(startPosition / 3600);
         const minutes = Math.floor(startPosition / 60) % 60;
-        const seconds = String(startPosition % 60).padStart(2,'0');
-        const time = hours ? hours + ':' + String(minutes).padStart(2,'0') + ':' + seconds : minutes + ':' + seconds;
+        const seconds = String(startPosition % 60).padStart(2, '0');
+        const time = hours ? hours + ':' + String(minutes).padStart(2, '0') + ':' + seconds : minutes + ':' + seconds;
         $('#player-frame').innerHTML = '';
         $('#player-status').textContent = '';
         $('#resume-label').textContent = 'Resume from ' + time + '?';
@@ -465,35 +694,50 @@ function mountPlayer(progress, {resume = false, introStatus} = {}) {
         return;
     }
     const anime = isAnime();
-    const autoplay = isGuest ? Boolean(activeParty.is_playing) : advance || (!anime && startPosition <= 10);
+    const autoplay = autoplayOverride !== null
+        ? Boolean(autoplayOverride)
+        : (isGuest ? Boolean(activeParty.is_playing) : advance || (!anime && startPosition <= 10));
     if (anime) return mountAnime(sourceSession, autoplay, startPosition);
+    const origin = preferredPlayerOrigin();
+    sourceSession.origin = origin;
+    sourceSession.autoplay = autoplay;
+    sourceSession.position = startPosition;
+    sourceSession.duration = sameEpisode && Number.isFinite(progress?.duration) && progress.duration > 0 ? progress.duration : 0;
     sourceSession.awaitingAutoplay = autoplay;
-    const url = new URL(playerOrigin + '/embed/' + playbackData.type + '/' + playbackData.id);
-    url.searchParams.set('color', '#9959ff');
-    url.searchParams.set('autoplay', String(autoplay));
-    if (isGuest || advance) url.searchParams.set('continueprompt', 'false');
-    url.searchParams.set('autonext', 'false');
-    url.searchParams.set('back', 'close');
+    sourceSession.pendingSeek = origin === playerOrigin && !isGuest && (startPosition > 10 || (resume && startPosition > 0))
+        ? startPosition
+        : null;
     if (playbackData.type === 'tv') {
-        url.searchParams.set('autoskip', 'false');
         const introEnd = read(introPreferenceKey(), 90);
         $('#intro-end').value = String(validIntroEnd(introEnd) ? introEnd : 90);
-        url.searchParams.set('s', String(playbackSeason));
-        url.searchParams.set('e', String(playbackEpisode));
     }
-    if (isGuest || startPosition > 10 || (resume && startPosition)) url.searchParams.set('t', String(startPosition));
+    $('#player-connection').href = origin;
+    const url = buildStreamUrl(origin, autoplay, startPosition, {isGuest, advance, resume});
     insertPlayer(url);
+    updateSwitchPlayerButton(origin === playerOrigin);
     checkIntroMetadata();
 }
+
 function insertPlayer(url) {
-    const provider = animeProviders.get(url.origin) ?? 'CineSrc';
-    $('#playback-provider').textContent = 'Playback provided by ' + provider + '.';
-    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
-    if (activeParty && !activeParty.is_host) $('#player-status').textContent = `Following ${activeParty.host_name}’s watch party.`;
-    else if (isAnime()) $('#player-status').textContent = 'Press play in ' + provider + ' to start.';
-    else $('#player-status').innerHTML = '<span class="playback-instruction">Press play if prompted. If a source fails, try another server inside the player.</span>';
+    const isBackup = url.origin === animeBackupOrigin || url.origin === playerBackupOrigin;
+    $('#playback-provider').textContent = isBackup
+        ? 'Using backup stream player.'
+        : 'Using primary stream player. Backup available.';
+    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
+    if (activeParty && !activeParty.is_host) {
+        $('#player-status').textContent = `Playback synced to ${activeParty.host_name} · Only the host can control playback.`;
+    } else if (activeParty?.is_host) {
+        $('#player-status').textContent = 'Playback synced to host · Only the host can control playback.';
+    } else if (isAnime()) {
+        $('#player-status').textContent = 'Press play to start. Switch to the backup player if the stream stalls.';
+    } else {
+        $('#player-status').textContent = isBackup
+            ? 'Press play if prompted. Switch servers inside the player or switch back to the primary player if needed.'
+            : 'Press play if prompted. Switch servers inside the player or use the backup player if the stream stalls.';
+    }
     renderPartyBar();
 }
+
 function handlePlayerMessage(event) {
     const iframe = $('#cinesrc-player');
     if (!playbackData || !iframe || event.source !== iframe.contentWindow || !event.data || typeof event.data !== 'object') return;
@@ -502,21 +746,21 @@ function handlePlayerMessage(event) {
         if (!sourceSession?.match || event.origin !== sourceSession.origin) return;
         if (event.origin === animeBackupOrigin) {
             if (data.type !== 'PLAYER_EVENT') return;
-            const {player_info:info,player_status:status,player_progress:percent,player_duration:duration} = data.data ?? {};
+            const {player_info:info, player_status:status, player_progress:percent, player_duration:duration} = data.data ?? {};
             if (Number(info?.anilist) !== sourceSession.match.id || Number(info?.episode) !== sourceSession.match.episode) return;
-            const type = {playing:playbackPlaying ? 'timeupdate' : 'play',paused:'pause',completed:'ended',seeked:'seeked'}[status];
+            const type = {playing:playbackPlaying ? 'timeupdate' : 'play', paused:'pause', completed:'ended', seeked:'seeked'}[status];
             if (typeof type !== 'string' || !Number.isFinite(percent) || percent < 0 || percent > 100 || !Number.isFinite(duration)) return;
-            return handlePlaybackEvent(type, {currentTime:duration * percent / 100,duration});
+            return handlePlaybackEvent(type, {currentTime:duration * percent / 100, duration});
         }
         if (event.origin !== animeOrigin || data.source !== 'aniembed' || data.version !== 1 || data.type !== 'event') return;
         if (data.name === 'error') {
             if (playbackData.type === 'tv' && (playerReady || selectedAnimeOrigin === animeOrigin)) {
-                $('#player-status').textContent = 'AniEmbed reported an error. If playback stops, switch to AniSrc.';
+                $('#player-status').textContent = 'The primary player reported an error. If playback stops, switch to the backup player.';
                 return;
             }
             return useAnimeBackup(sourceSession);
         }
-        const type = {ready:'loadedmetadata',play:'play',progress:'timeupdate',pause:'pause',ended:'ended',seeked:'seeked'}[data.name];
+        const type = {ready:'loadedmetadata', play:'play', progress:'timeupdate', pause:'pause', ended:'ended', seeked:'seeked'}[data.name];
         if (typeof type !== 'string') return;
         if (['ready','play','progress'].includes(data.name)) {
             clearTimeout(sourceSession.animeTimeout);
@@ -528,16 +772,84 @@ function handlePlayerMessage(event) {
         }
         return handlePlaybackEvent(type, data.data ?? {});
     }
-    if (event.origin !== playerOrigin) return;
-    if (data.type === 'cinesrc:close') { closePlayer(); return; }
+    const activeOrigin = sourceSession?.origin;
+    if (activeOrigin !== playerOrigin && activeOrigin !== playerBackupOrigin) return;
+    if (event.origin !== activeOrigin) return;
+    if (activeOrigin === playerOrigin) {
+        if (data.source !== 'bingeapi_player' || typeof data.event !== 'string') return;
+        if (data.event === 'serverchange') {
+            sourceSession.server = typeof data.info === 'string' ? data.info : '';
+            return;
+        }
+        if (data.event === 'buffering') return;
+        if (data.event === 'error') {
+            sourceSession.awaitingAutoplay = false;
+            if (playbackPlaying) {
+                playbackPlaying = false;
+                if (activeParty?.is_host) pushPartyState();
+            }
+            $('#player-status').textContent = 'This source stopped responding. Try another server inside the player, switch to the backup player, or reload.';
+            showPlaybackRecovery();
+            return;
+        }
+        if (data.event === 'duration') {
+            const duration = Number(data.info);
+            if (!Number.isFinite(duration) || duration <= 0 || duration >= 604800) return;
+            sourceSession.duration = duration;
+            if (latestPlaybackTime) latestPlaybackTime.duration = duration;
+            handlePlaybackEvent('loadedmetadata', {});
+            flushPendingSeek();
+            return;
+        }
+        if (data.event === 'time') {
+            const currentTime = Number(data.info);
+            if (!Number.isFinite(currentTime) || currentTime < 0 || currentTime >= 604800) return;
+            if (!playerReady) handlePlaybackEvent('loadedmetadata', {});
+            if (flushPendingSeek()) return;
+            if (Number.isFinite(sourceSession.seekingTo)) {
+                const withinTarget = Math.abs(currentTime - sourceSession.seekingTo) <= 5;
+                const expired = Date.now() - (sourceSession.seekSentAt || 0) > 3000;
+                if (withinTarget || expired) sourceSession.seekingTo = null;
+                else return;
+            }
+            const duration = sourceSession.duration || latestPlaybackTime?.duration || 0;
+            handlePlaybackEvent('timeupdate', {currentTime, duration});
+            return;
+        }
+        if (data.event === 'seek') {
+            const currentTime = Number(data.info);
+            if (!Number.isFinite(currentTime) || currentTime < 0 || currentTime >= 604800) return;
+            sourceSession.pendingSeek = null;
+            sourceSession.seekingTo = null;
+            const duration = sourceSession.duration || latestPlaybackTime?.duration || 0;
+            handlePlaybackEvent('seeked', {currentTime, duration});
+            return;
+        }
+        if (data.event === 'play') {
+            if (!playerReady) handlePlaybackEvent('loadedmetadata', {});
+            flushPendingSeek();
+            handlePlaybackEvent('play', {});
+            return;
+        }
+        if (data.event === 'pause') {
+            handlePlaybackEvent('pause', {});
+            return;
+        }
+        if (data.event === 'ended') {
+            const duration = sourceSession.duration || latestPlaybackTime?.duration || 0;
+            handlePlaybackEvent('ended', duration > 0 ? {currentTime: duration, duration} : {});
+        }
+        return;
+    }
+    if (data.type === 'cinesrc:close') { requestClosePlayer(); return; }
     if (data.type === 'cinesrc:error') {
         if (sourceSession) sourceSession.awaitingAutoplay = false;
         if (playbackPlaying) {
             playbackPlaying = false;
             if (activeParty?.is_host) pushPartyState();
         }
-        $('#retry-player').hidden = false;
-        $('#player-status').textContent = 'The provider couldn’t play this source. Try another server inside the player.';
+        $('#player-status').textContent = 'This source stopped responding. Try another server inside the player, switch to the primary player, or reload.';
+        showPlaybackRecovery();
         return;
     }
     if (data.type === 'cinesrc:nextepisode' && playbackData.type === 'tv') {
@@ -546,7 +858,7 @@ function handlePlayerMessage(event) {
             return;
         }
         if (data.internalNavigation) followPlayerEpisode(data.season, data.episode);
-        else navigatePlayerEpisode(data.season,data.episode);
+        else navigatePlayerEpisode(data.season, data.episode);
         return;
     }
     if (data.type === 'cinesrc:skipintro' && playbackData.type === 'tv') {
@@ -568,12 +880,11 @@ function handlePlayerMessage(event) {
         handlePlaybackEvent(data.type.slice(8), data);
     }
 }
+
 function handlePlaybackEvent(type, data) {
-    // Check prior progress before the completion message overwrites it.
     if (type === 'ended' && playbackData.type === 'tv' && isAnime() && !nearEpisodeEnd()) return;
     let autoplayStarted = false;
     if (Number.isFinite(data.currentTime) && Number.isFinite(data.duration) && data.duration > 0 && data.duration < 604800 && data.currentTime >= 0 && data.currentTime <= data.duration + 1) {
-        // CineSrc sometimes reports advancing time without a play event on autoplay.
         if (type === 'timeupdate' && sourceSession?.awaitingAutoplay) {
             autoplayStarted = sourceSession.lastTimeUpdate != null && data.currentTime > sourceSession.lastTimeUpdate;
             sourceSession.lastTimeUpdate = data.currentTime;
@@ -590,13 +901,17 @@ function handlePlaybackEvent(type, data) {
     if (type === 'play' || autoplayStarted) {
         playbackStarted = true;
         playbackPlaying = true;
-        $('#retry-player').hidden = true;
-        $('#player-status').textContent = 'Now playing · ' + (animeProviders.get(sourceSession?.origin) ?? 'CineSrc');
+        hidePlaybackRecovery();
+        $('#player-status').textContent = activeParty
+            ? (activeParty.is_host ? 'Playback synced to host · Only the host can control playback.' : `Playback synced to ${activeParty.host_name}.`)
+            : 'Now playing';
         if (activeParty?.is_host) pushPartyState();
+        updatePartyLiveState();
     }
     if (type === 'pause' || type === 'ended') {
         playbackPlaying = false;
         if (activeParty?.is_host) pushPartyState();
+        updatePartyLiveState();
     }
     if (playbackData.type === 'tv' && ['play','timeupdate','seeked'].includes(type)) {
         updateEpisodeControls();
@@ -611,18 +926,19 @@ function handlePlaybackEvent(type, data) {
         pushPartyState();
     }
 }
+
 function persistPlaybackProgress(ended = false, syncHistory = false) {
     if (!playbackData || !latestPlaybackTime || (activeParty && !activeParty.is_host)) return;
     const progress = playbackProgress();
     const finished = ended || (latestPlaybackTime.duration > 0 && latestPlaybackTime.position / latestPlaybackTime.duration > .95);
     const now = Date.now();
-    progress[playerProgressKey()] = {...latestPlaybackTime,position:finished ? 0 : latestPlaybackTime.position,season:playbackSeason,episode:playbackEpisode,updatedAt:now};
+    progress[playerProgressKey()] = {...latestPlaybackTime, position:finished ? 0 : latestPlaybackTime.position, season:playbackSeason, episode:playbackEpisode, updatedAt:now};
     write('void.playback.v1', progress);
     lastProgressWrite = now;
     if (playbackStarted && latestPlaybackTime.position >= 5 && latestPlaybackTime.duration >= 5 && typeof queueWatchHistory === 'function' && (syncHistory || now - lastHistoryWrite >= 30000)) {
         lastHistoryWrite = now;
         queueWatchHistory(playbackProfileId, playbackTitle, {
-            position:Math.min(Math.floor(latestPlaybackTime.position),Math.floor(latestPlaybackTime.duration)), duration:Math.floor(latestPlaybackTime.duration),
+            position:Math.min(Math.floor(latestPlaybackTime.position), Math.floor(latestPlaybackTime.duration)), duration:Math.floor(latestPlaybackTime.duration),
             season:playbackData.type === 'tv' ? playbackSeason : null, episode:playbackData.type === 'tv' ? playbackEpisode : null, finished,
         });
     }
@@ -658,33 +974,45 @@ function extractPartyCode(raw) {
     } catch {}
     return value.replace(/^#/, '').trim();
 }
+
+function updatePartyLiveState() {
+    const stateEl = $('#party-live-state');
+    if (!stateEl || !activeParty) return;
+    const pos = activeParty.is_host
+        ? Math.floor(latestPlaybackTime?.position ?? activeParty.position ?? 0)
+        : Math.floor(activeParty.position || 0);
+    const playing = activeParty.is_host ? playbackPlaying : Boolean(activeParty.is_playing);
+    const statusWord = activeParty.is_host ? (playing ? 'Playing' : 'Paused') : (playing ? 'Synced' : 'Paused');
+    stateEl.textContent = `· ${statusWord} ${formatClock(pos)}`;
+}
+
 function renderPartyRoster() {
     const drawer = $('#party-drawer');
     if (!drawer) return;
     if (!activeParty) {
         drawer.hidden = true;
+        syncMobilePlayerTabs();
         return;
     }
     drawer.hidden = false;
     if (invitedPartyCode !== activeParty.code) {
         invitedPartyCode = activeParty.code;
         invitedProfileIds = new Set();
-        $('#toggle-room-controls').setAttribute('aria-expanded', 'false');
-        $('#toggle-participants').setAttribute('aria-expanded', 'false');
     }
     const members = Array.isArray(activeParty.members) && activeParty.members.length
         ? activeParty.members
         : [{id: activeProfile?.id || 'me', name: activeProfile?.name || 'You', avatar: activeProfile?.avatar || 'violet'}];
     const countEl = $('#party-drawer-count');
     if (countEl) countEl.textContent = String(members.length);
-    $('#mobile-party-count').textContent = String(members.length);
+    if ($('#mobile-party-count')) $('#mobile-party-count').textContent = `(${members.length})`;
+    const hostPos = formatClock(activeParty.is_host ? (latestPlaybackTime?.position ?? activeParty.position ?? 0) : (activeParty.position || 0));
     const roster = $('#party-roster');
     if (roster) {
         replaceChangedMarkup(roster, members.map(member => {
             const isHostMember = member.id === activeParty.host_profile_id || (activeParty.is_host && member.id === activeProfile?.id);
             const isYou = member.id === activeProfile?.id;
-            const roleLabel = isHostMember ? 'Host · Controlling playback' : 'Synced · Following host';
-            return `<li class="party-roster-item"><span class="party-roster-avatar avatar-${avatarClass(member)}">${escapeHtml(avatarFor(member))}</span><div class="party-roster-meta"><strong>${escapeHtml(member.name)}${isYou ? ' (You)' : ''}</strong><span>${roleLabel}</span></div><span class="party-roster-dot${isHostMember ? ' is-host' : ''}" aria-hidden="true"></span></li>`;
+            const roleLabel = isHostMember ? 'Host · Controlling playback' : `Synced · ${hostPos}`;
+            return `<li class="party-roster-item"><span class="party-roster-avatar avatar-${avatarClass(member)}" aria-hidden="true">${avatarMarkup(member)}</span><div class="party-roster-meta"><strong>${escapeHtml(member.name)}${isYou ? ' (You)' : ''}</strong><span>${escapeHtml(roleLabel)}</span></div><span class="party-roster-dot${isHostMember ? ' is-host' : ''}" aria-hidden="true"></span></li>`;
         }).join(''));
     }
     const quickWrap = $('#party-quick-invite');
@@ -697,72 +1025,78 @@ function renderPartyRoster() {
             replaceChangedMarkup(quickChips, otherProfiles.map(profile => {
                 const joined = memberIds.has(profile.id);
                 const sent = invitedProfileIds.has(profile.id);
-                const label = joined ? `${profile.name} · In room` : sent ? `${profile.name} · Sent` : `＋ ${profile.name}`;
-                return `<button type="button" class="party-quick-chip${sent || joined ? ' is-invited' : ''}" data-quick-invite="${escapeHtml(profile.id)}" ${joined ? 'disabled' : ''}>${escapeHtml(label)}</button>`;
+                const label = joined ? `${escapeHtml(profile.name)} · In room` : sent ? `${escapeHtml(profile.name)} · Invited` : `${cinemaIcon('plus')}<span>${escapeHtml(profile.name)}</span>`;
+                return `<button type="button" class="party-quick-chip${sent || joined ? ' is-invited' : ''}" data-quick-invite="${escapeHtml(profile.id)}" ${joined ? 'disabled' : ''}>${label}</button>`;
             }).join(''));
         }
     }
+    syncMobilePlayerTabs();
 }
+
 function renderLivePartiesStrip() {
     const strip = $('#live-parties-strip');
     const cards = $('#live-parties-cards');
     if (!strip || !cards) return;
     const visibleInvitations = partyInvitations.filter(invitation => invitation.code !== activeParty?.code);
-    const show = Boolean(activeProfile && page === 'Discover' && !query);
+    const show = Boolean(activeProfile && page === 'Discover' && genre === 'All' && !query && (visibleInvitations.length > 0 || activeParty));
     strip.hidden = !show;
     if (!show) return;
-    let markup;
-    if (visibleInvitations.length) {
-        markup = visibleInvitations.map(invitation => `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(invitation.title)}</strong><span>Hosted by ${escapeHtml(invitation.host_name)} · Room #${escapeHtml(invitation.code)}</span></div><button type="button" class="primary" data-live-join="${escapeHtml(invitation.code)}">Join #${escapeHtml(invitation.code.slice(0, 6))}</button></article>`).join('');
-    } else if (activeParty) {
-        markup = `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(activeParty.title?.title || 'Active Watch Party')}</strong><span>Room #${escapeHtml(activeParty.code)} · ${activeParty.is_host ? 'You are hosting' : 'Hosted by ' + escapeHtml(activeParty.host_name)}</span></div><button type="button" class="primary" data-live-return="1">Return to Room</button></article>`;
-    } else {
-        markup = `<article class="live-party-card"><div class="live-party-info"><strong>Start a Synchronized Watch Party</strong><span>Open any movie or series and click “＋ Watch party” to invite profiles</span></div></article>`;
-    }
+    const markup = visibleInvitations.length
+        ? visibleInvitations.map(invitation => `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(invitation.title)}</strong><span>Hosted by ${escapeHtml(invitation.host_name)} · Room #${escapeHtml(invitation.code)}</span></div><button type="button" class="primary" data-live-join="${escapeHtml(invitation.code)}">Join #${escapeHtml(invitation.code.slice(0, 6))}</button></article>`).join('')
+        : `<article class="live-party-card"><div class="live-party-info"><strong>${escapeHtml(activeParty.title?.title || 'Active Watch Party')}</strong><span>Room #${escapeHtml(activeParty.code)} · ${activeParty.is_host ? 'You are hosting' : 'Hosted by ' + escapeHtml(activeParty.host_name)}</span></div><button type="button" class="primary" data-live-return="1">Return to room</button></article>`;
     replaceChangedMarkup(cards, markup);
 }
+
 function renderPartyBar() {
     $('#mobile-party-start').hidden = Boolean(activeParty);
     $('#mobile-party-start').disabled = partyBusy;
     const locked = Boolean(activeParty && !activeParty.is_host);
     $('#player-season').disabled = locked;
     renderPartyInvitations();
-    $('#party-invite').hidden = !activeParty?.is_host;
-    $('#party-invite').disabled = !profiles.some(profile => profile.id !== activeProfile?.id);
-    if (!activeParty?.is_host) {
-        $('#party-invite-form').hidden = true;
-        $('#party-invite').setAttribute('aria-expanded', 'false');
-    }
+    const firstHint = $('#party-first-hint');
     if (!activeParty) {
         $('#party-bar').hidden = true;
+        if ($('#party-actions')) $('#party-actions').hidden = true;
         $('#party-start').hidden = false;
         $('#party-start').disabled = partyBusy;
         if ($('#party-room-code')) $('#party-room-code').hidden = true;
+        if (firstHint) firstHint.hidden = true;
+        setPartyEndConfirm(false);
+        setPartyReconnecting(0);
         renderPartyRoster();
         return;
     }
     const isHost = Boolean(activeParty.is_host);
-    $('#mobile-party-role').textContent = isHost ? 'Host' : 'Guest';
     const members = Array.isArray(activeParty.members) ? activeParty.members : [];
     $('#party-start').hidden = true;
     $('#party-bar').hidden = false;
-    $('#party-role-badge').textContent = isHost ? 'ADMIN · HOST' : 'GUEST · LOCKED';
+    if ($('#party-actions')) $('#party-actions').hidden = false;
+    $('#party-role-badge').textContent = isHost ? 'Host' : 'Guest';
     const roomCodeEl = $('#party-room-code');
     if (roomCodeEl) {
         roomCodeEl.textContent = '#' + activeParty.code;
         roomCodeEl.hidden = !activeParty.code;
     }
+    updatePartyLiveState();
     $('#party-summary').textContent = isHost
-        ? `Room ${activeParty.code} · Only you can change or control the movie.`
-        : `Hosted by ${activeParty.host_name} · Only the host can change or manipulate the movie.`;
+        ? `Room #${activeParty.code} · Only the host can control playback.`
+        : `Hosted by ${activeParty.host_name} · Only the host can control playback.`;
     $('#party-members').textContent = `${members.length || 1} watching`;
     $('#party-sync').hidden = isHost;
     const endLabel = isHost ? 'End party' : 'Leave party';
     $('#party-end-label').textContent = endLabel;
     $('#party-end').setAttribute('aria-label', endLabel);
     $('#party-end').title = endLabel;
+    if (firstHint) {
+        const seen = read('void.partyHintSeen.v1', false);
+        firstHint.hidden = Boolean(seen);
+        if (!seen && $('#party-first-hint-text')) {
+            $('#party-first-hint-text').textContent = `How Watch Parties work: Share room code #${activeParty.code} or copy the invite link. Friends enter the code from the bell menu — playback automatically stays synced to the host.`;
+        }
+    }
     renderPartyRoster();
 }
+
 function renderPartyInvitations() {
     const visibleInvitations = partyInvitations.filter(invitation => invitation.code !== activeParty?.code);
     const count = visibleInvitations.length;
@@ -790,13 +1124,15 @@ function renderPartyInvitations() {
     }
     renderLivePartiesStrip();
 }
+
 function showInvitationPanel(open) {
     const wasHidden = $('#party-invitations').hidden;
     $('#party-invitations').hidden = !open;
     $('#party-notification-toggle').setAttribute('aria-expanded', String(open));
-    if (!open) invitationPanelPinned = false;
+    invitationPanelPinned = Boolean(open);
     if (open && wasHidden && invitationPollTimer !== null) pollPartyInvitations();
 }
+
 function stopPartyInvitationPolling() {
     invitationPollController?.abort();
     clearTimeout(invitationPollTimer);
@@ -829,40 +1165,7 @@ async function pollPartyInvitations() {
         }
     }
 }
-function togglePartyInviteForm() {
-    if (!activeParty?.is_host) return;
-    const form = $('#party-invite-form');
-    form.hidden = !form.hidden;
-    $('#party-invite').setAttribute('aria-expanded', String(!form.hidden));
-    if (form.hidden) return;
-    const select = $('#party-invite-profile');
-    select.innerHTML = '<option value="">Choose a profile</option>' + profiles.filter(profile => profile.id !== activeProfile.id)
-        .map(profile => `<option value="${escapeHtml(profile.id)}">${escapeHtml(profile.name)}</option>`).join('');
-    $('#party-invite-status').textContent = '';
-    select.focus();
-}
-async function sendPartyInvitation(event) {
-    event.preventDefault();
-    const profileId = $('#party-invite-profile').value;
-    const submit = $('#party-invite-send');
-    if (!activeParty?.is_host || !profileId || submit.disabled) return;
-    const code = activeParty.code;
-    const status = $('#party-invite-status');
-    submit.disabled = true;
-    status.textContent = '';
-    try {
-        await profileRequest('/party/' + encodeURIComponent(code) + '/invitations', 'PUT', {profile_id:profileId});
-        if (activeParty?.code === code) {
-            invitedProfileIds.add(profileId);
-            status.textContent = 'Invitation sent.';
-            renderPartyRoster();
-        }
-    } catch (error) {
-        if (activeParty?.code === code) status.textContent = error.status === 404 ? 'This watch party has ended.' : error.message;
-    } finally {
-        submit.disabled = false;
-    }
-}
+
 async function quickInviteProfile(profileId) {
     if (!activeParty?.is_host || !profileId) return;
     const code = activeParty.code;
@@ -878,6 +1181,7 @@ async function quickInviteProfile(profileId) {
         notify(error.status === 404 ? 'This watch party has ended.' : error.message);
     }
 }
+
 async function openAndStartWatchParty(id) {
     if (!activeProfile || !profilesReady) {
         if (!$('#profiles').open) $('#profiles').showModal();
@@ -888,18 +1192,20 @@ async function openAndStartWatchParty(id) {
         await startWatchParty();
     }
 }
+
 async function copyPartyInviteLink() {
     if (!activeParty) return;
     const link = partyInviteUrl(activeParty.code);
     try {
         if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
             await navigator.clipboard.writeText(link);
-            notify('Invite link copied: ' + link);
+            notify('Invite link copied');
             return;
         }
     } catch {}
     notify('Share this invite link: ' + link);
 }
+
 function stopPartyPolling() {
     if (partyPollTimer) {
         clearTimeout(partyPollTimer);
@@ -915,6 +1221,7 @@ function schedulePartyPoll() {
         if (activeParty) schedulePartyPoll();
     }, delay);
 }
+
 async function startWatchParty() {
     if (partyBusy || !activeProfile || !playbackTitle || !playbackData) return;
     if (playbackData.type === 'tv' && !playbackEpisode) {
@@ -926,10 +1233,12 @@ async function startWatchParty() {
     try {
         const result = await profileRequest('/party', 'POST', partyStatePayload());
         activeParty = result.party;
+        setPartyReconnecting(0);
         renderPartyBar();
         renderEpisodeTiles();
         schedulePartyPoll();
         await copyPartyInviteLink();
+        write('void.partyHintSeen.v1', true);
     } catch (error) {
         notify(error.message);
     } finally {
@@ -937,6 +1246,7 @@ async function startWatchParty() {
         renderPartyBar();
     }
 }
+
 function pushPartyState(positionOverride = null, isPlayingOverride = null) {
     if (!activeParty || !activeParty.is_host || !playbackTitle) return;
     const code = activeParty.code;
@@ -947,6 +1257,7 @@ function pushPartyState(positionOverride = null, isPlayingOverride = null) {
             const result = await profileRequest('/party/' + encodeURIComponent(code), 'PUT', payload);
             if (activeParty?.code === code) {
                 activeParty = result.party;
+                setPartyReconnecting(0);
                 renderPartyBar();
             }
         } catch (error) {
@@ -955,6 +1266,7 @@ function pushPartyState(positionOverride = null, isPlayingOverride = null) {
     });
     return partyStateWrite;
 }
+
 function guestPartyProgress(party) {
     return {
         position: Number(party.position || 0),
@@ -973,6 +1285,7 @@ function syncGuestPlayback(force = false) {
     if (force || drift > (activeParty.is_playing ? 3 : 1)) sendPlayerCommand('seek', [position]);
     if (activeParty.is_playing && !playbackPlaying) sendPlayerCommand('play');
 }
+
 async function applyPartyToPlayer(party, forceSync = false) {
     if (!party?.title || typeof party.title.id !== 'string') return;
     titleIndex.set(party.title.id, party.title);
@@ -999,6 +1312,7 @@ async function applyPartyToPlayer(party, forceSync = false) {
         renderEpisodeTiles();
     }
 }
+
 async function joinWatchParty(code) {
     if (!activeProfile || !profilesReady || partyBusy) return false;
     if (activeParty && activeParty.code !== code) {
@@ -1009,6 +1323,7 @@ async function joinWatchParty(code) {
     try {
         const result = await profileRequest('/party/' + encodeURIComponent(code), 'GET');
         activeParty = result.party;
+        setPartyReconnecting(0);
         renderPartyBar();
         await applyPartyToPlayer(activeParty, true);
         if (activeParty?.code !== code) return false;
@@ -1028,31 +1343,35 @@ async function joinWatchParty(code) {
         renderPartyBar();
     }
 }
+
 async function pollWatchParty(forceSync = false) {
-    if (!activeParty || !activeProfile || partyBusy) return;
+    if (!activeParty || !activeProfile || partyBusy) return false;
     if (partyPollRequest) {
         await partyPollRequest;
         if (forceSync) return pollWatchParty(true);
-        return;
+        return true;
     }
     partyPollRequest = refreshWatchParty(forceSync);
     try {
-        await partyPollRequest;
+        return await partyPollRequest;
     } finally {
         partyPollRequest = null;
     }
 }
+
 async function refreshWatchParty(forceSync) {
     const code = activeParty.code;
     try {
         const result = await profileRequest('/party/' + encodeURIComponent(code), 'GET');
-        if (!activeParty || activeParty.code !== code) return;
+        if (!activeParty || activeParty.code !== code) return false;
+        setPartyReconnecting(0);
         if (!activeParty.is_host) activeParty = result.party;
         else activeParty.members = result.party.members;
         renderPartyBar();
         if (!activeParty.is_host) {
             await applyPartyToPlayer(activeParty, forceSync);
         }
+        return true;
     } catch (error) {
         if (activeParty?.code === code && error.status === 404) {
             stopPartyPolling();
@@ -1062,16 +1381,22 @@ async function refreshWatchParty(forceSync) {
             renderPartyBar();
             renderEpisodeTiles();
             notify('The watch party has ended.');
+            return false;
         }
+        if (activeParty?.code === code) {
+            setPartyReconnecting(partyReconnectAttempts + 1);
+        }
+        return false;
     }
 }
+
 async function leaveWatchParty(silent = false) {
     if (!activeParty) return;
     const party = activeParty;
     if (party.is_host) {
-        const endButton = $('#party-end');
-        if (endButton.disabled) return;
-        endButton.disabled = true;
+        const confirmBtn = $('#party-end-yes') || $('#party-end');
+        if (confirmBtn.disabled) return;
+        confirmBtn.disabled = true;
         try {
             const result = await profileRequest('/party/' + encodeURIComponent(party.code), 'DELETE');
             if (!result.ended) throw new Error('The room is still open. Sign in as the host and try again.');
@@ -1082,11 +1407,13 @@ async function leaveWatchParty(silent = false) {
                 return;
             }
         } finally {
-            endButton.disabled = false;
+            confirmBtn.disabled = false;
         }
     }
     if (activeParty?.code !== party.code) return;
     stopPartyPolling();
+    setPartyEndConfirm(false);
+    setPartyReconnecting(0);
     if (!party.is_host && $('#player').open) closePlayer(false);
     activeParty = null;
     renderPartyBar();
@@ -1100,6 +1427,7 @@ async function leaveWatchParty(silent = false) {
         if (!silent) notify(error.message);
     }
 }
+
 async function enterPendingWatchParty() {
     if (!pendingPartyCode || !activeProfile) return;
     const code = pendingPartyCode;
@@ -1109,26 +1437,33 @@ async function enterPendingWatchParty() {
 
 window.addEventListener('message', handlePlayerMessage);
 window.addEventListener('pagehide', () => persistPlaybackProgress(false, true));
-$('#close-player').addEventListener('click', () => closePlayer());
-$('#player').addEventListener('cancel', event => { event.preventDefault(); closePlayer(); });
+$('#close-player').addEventListener('click', () => requestClosePlayer());
+$('#player').addEventListener('cancel', event => { event.preventDefault(); requestClosePlayer(); });
+$('#party-leave-stay')?.addEventListener('click', () => $('#party-leave-confirm')?.close());
+$('#party-leave-yes')?.addEventListener('click', () => {
+    $('#party-leave-confirm')?.close();
+    closePlayer(true);
+});
+
 $('#episode-tiles').addEventListener('click', event => {
     const button = event.target.closest('[data-episode]');
-    if (button && !button.disabled) playSelectedEpisode(Number(button.dataset.episode),playbackProgress()[playerProgressKey()]);
+    if (button && !button.disabled) playSelectedEpisode(Number(button.dataset.episode), playbackProgress()[playerProgressKey()]);
 });
 $('#player-season').addEventListener('change', () => {
     if (Number($('#player-season').value) === playbackSeason) return;
     if (activeParty && !activeParty.is_host && !applyingPartyState) {
         $('#player-season').value = String(playbackSeason);
-        notify('Only the watch party admin can change the season.');
+        notify('Only the watch party host can change the season.');
         return;
     }
-    persistPlaybackProgress(false,true);
+    persistPlaybackProgress(false, true);
     loadSeasonEpisodes();
 });
 $('#retry-episodes').addEventListener('click', () => activeParty && !activeParty.is_host ? pollWatchParty(true) : loadSeasonEpisodes(null, false, playbackEpisode > 0));
 $('#retry-player').addEventListener('click', () => {
+    hidePlaybackRecovery();
     if (playbackData && sourceSession) {
-        const position = latestPlaybackTime ? {...latestPlaybackTime,season:playbackSeason,episode:playbackEpisode} : sourceSession.progress;
+        const position = latestPlaybackTime ? {...latestPlaybackTime, season:playbackSeason, episode:playbackEpisode} : sourceSession.progress;
         return mountPlayer(activeParty && !activeParty.is_host ? guestPartyProgress(activeParty) : position, {resume:true, introStatus:sourceSession.introStatus});
     }
     return activeParty && !activeParty.is_host ? pollWatchParty(true) : openPlayer(playbackTitle.id);
@@ -1146,14 +1481,22 @@ $('#intro-end').addEventListener('change', () => {
     write(introPreferenceKey(), target);
     updateEpisodeControls();
 });
+
 function sendPlayerCommand(command, args = []) {
     const frame = $('#cinesrc-player')?.contentWindow;
     if (!frame) return;
     if (!isAnime()) {
-        frame.postMessage({type:'cinesrc:command',command,args},playerOrigin);
+        if (sourceSession?.origin === playerBackupOrigin) {
+            frame.postMessage({type:'cinesrc:command', command, args}, playerBackupOrigin);
+        } else if (sourceSession?.origin === playerOrigin) {
+            const payload = args.length
+                ? {source:'bingeapi_player_command', command, value:args[0]}
+                : {source:'bingeapi_player_command', command};
+            frame.postMessage(payload, playerOrigin);
+        }
     } else if (sourceSession?.origin === animeOrigin) {
-        frame.postMessage({source:'aniembed',version:1,type:'command',name:command,requestId:crypto.randomUUID(),
-            data:command === 'seek' ? {time:args[0]} : {}},animeOrigin);
+        frame.postMessage({source:'aniembed', version:1, type:'command', name:command, requestId:crypto.randomUUID(),
+            data:command === 'seek' ? {time:args[0]} : {}}, animeOrigin);
     }
 }
 $('#skip-intro').addEventListener('click', () => {
@@ -1162,12 +1505,12 @@ $('#skip-intro').addEventListener('click', () => {
     const target = activeIntro()?.end ?? Number($('#intro-end').value);
     const iframe = $('#cinesrc-player');
     if (!iframe?.contentWindow) return;
-    sendPlayerCommand('seek',[target]);
+    sendPlayerCommand('seek', [target]);
     iframe.focus();
 });
+
 function syncFullscreenControls() {
     const overlay = $('#episode-overlay');
-    // The embedded player's own fullscreen action puts the iframe above its siblings.
     if (document.fullscreenElement && document.fullscreenElement === $('#cinesrc-player') && overlay.showPopover) {
         overlay.popover = 'manual';
         if (!overlay.matches(':popover-open')) overlay.showPopover();
@@ -1184,21 +1527,19 @@ $('#mobile-fullscreen').addEventListener('click', async () => {
     try { await $('#player-screen').requestFullscreen(); }
     catch { notify('Use the fullscreen control inside the player.'); }
 });
-for (const selector of ['#toggle-room-controls', '#toggle-participants']) {
-    const button = $(selector);
-    button.addEventListener('click', () => button.setAttribute('aria-expanded', String(button.getAttribute('aria-expanded') !== 'true')));
-}
-$('#party-invite').addEventListener('click', togglePartyInviteForm);
-$('#party-invite-form').addEventListener('submit', sendPartyInvitation);
-$('#party-notification-toggle').addEventListener('pointerenter', event => {
-    if (event.pointerType === 'mouse' && $('#profile-menu').hidden) showInvitationPanel(true);
+
+$('#tab-participants')?.addEventListener('click', () => {
+    mobilePlayerTab = 'participants';
+    syncMobilePlayerTabs();
 });
-$('#party-notifications').addEventListener('pointerleave', event => {
-    if (event.pointerType === 'mouse' && !invitationPanelPinned && !$('#party-invitations').contains(document.activeElement)) showInvitationPanel(false);
+$('#tab-episodes')?.addEventListener('click', () => {
+    mobilePlayerTab = 'episodes';
+    syncMobilePlayerTabs();
 });
+
+/* Click-only Watch Party Invitations Popover */
 $('#party-notification-toggle').addEventListener('click', () => {
-    invitationPanelPinned = !invitationPanelPinned;
-    showInvitationPanel(invitationPanelPinned);
+    showInvitationPanel($('#party-invitations').hidden);
 });
 $('#party-notifications').addEventListener('focusout', event => {
     if (event.relatedTarget && !$('#party-notifications').contains(event.relatedTarget)) showInvitationPanel(false);
@@ -1215,9 +1556,25 @@ $('#party-invitations-list').addEventListener('click', async event => {
     const button = event.target.closest('[data-party-join]');
     if (button && await joinWatchParty(button.dataset.partyJoin)) showInvitationPanel(false);
 });
+
 $('#party-copy').addEventListener('click', copyPartyInviteLink);
-$('#party-sync').addEventListener('click', () => pollWatchParty(true));
-$('#party-end').addEventListener('click', () => leaveWatchParty(false));
+$('#party-sync').addEventListener('click', async () => {
+    if (await pollWatchParty(true)) notify('Synced to host.');
+});
+$('#party-retry-connection')?.addEventListener('click', async () => {
+    if (await pollWatchParty(true)) notify('Reconnected to Watch Party.');
+});
+$('#party-end').addEventListener('click', () => {
+    if (!activeParty) return;
+    if (activeParty.is_host) setPartyEndConfirm(true);
+    else requestGuestLeave();
+});
+$('#party-end-keep')?.addEventListener('click', () => {
+    setPartyEndConfirm(false);
+    $('#party-end')?.focus();
+});
+$('#party-end-yes')?.addEventListener('click', () => leaveWatchParty(false));
+
 $('#party-quick-chips')?.addEventListener('click', event => {
     const chip = event.target?.closest?.('[data-quick-invite]');
     if (chip && !chip.disabled) quickInviteProfile(chip.dataset.quickInvite);
