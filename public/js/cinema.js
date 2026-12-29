@@ -574,6 +574,14 @@ function replaceChangedMarkup(container, markup) {
     renderedMarkup.set(container, markup);
     return true;
 }
+function updateHeaderSurface() {
+    const header = $('header');
+    if (!header) return;
+    const heroVisible = !$('.hero')?.hidden;
+    const scrolled = !heroVisible || (window.scrollY || 0) > 24;
+    header.classList?.toggle('is-scrolled', scrolled);
+    header.dataset.surface = scrolled ? 'translucent' : 'transparent';
+}
 function render() {
     if (typeof renderWatchHistory === 'function') renderWatchHistory();
     if (typeof renderLivePartiesStrip === 'function') renderLivePartiesStrip();
@@ -588,7 +596,8 @@ function render() {
     }
     $('.hero').hidden = page !== 'Discover' || !!query;
     if (typeof refreshReleaseRotation === 'function') refreshReleaseRotation();
-    $('#browse').style.paddingTop = page !== 'Discover' || query ? '120px' : '0';
+    $('#browse').style.paddingTop = page !== 'Discover' || query ? 'var(--header-offset, 96px)' : '0';
+    updateHeaderSurface();
     $('.discovery-heading').hidden = page === 'Discover' && !query;
     $('.catalog-status').hidden = page === 'Discover' && genre === 'All' && !query && !requestFailed && !unavailableSources.length;
     $('#section-title').textContent = query ? `Results for “${query}”` : page === 'My list' ? 'Your next movie night.' : page === 'Discover' ? 'Find your kind of story.' : `Explore ${page.toLowerCase()}.`;
@@ -903,6 +912,7 @@ $('#catalog-retry').addEventListener('click', () => {
     if (page === 'My list' && activeProfile) { syncWatchlist(activeProfile.id); updateSaveButtons(); render(); return; }
     loadCatalog(!unavailableSources.length && catalogMode === 'tmdb' && catalogPage > 0);
 });
+window.addEventListener('scroll', updateHeaderSurface, {passive:true});
 renderProfiles();
 updateProfile();
 render();

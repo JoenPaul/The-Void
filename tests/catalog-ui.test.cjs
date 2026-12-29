@@ -1832,3 +1832,24 @@ test('TV on-screen profile PIN keypad hides during sign-out confirmation and sup
     app.element('#entry-pin-clear').listeners.click();
     assert.equal(app.element('#entry-pin').value, '');
 });
+
+test('header stays transparent at the top of Discover and turns translucent on scroll or non-hero views', async () => {
+    const app = setup(async () => response([]));
+    await settle();
+    assert.equal(app.element('header').dataset.surface, 'transparent');
+
+    app.run('window.scrollY = 40; updateHeaderSurface()');
+    assert.equal(app.element('header').dataset.surface, 'translucent');
+
+    app.run('window.scrollY = 0; updateHeaderSurface()');
+    assert.equal(app.element('header').dataset.surface, 'transparent');
+
+    app.run("page = 'Movies'; render()");
+    assert.equal(app.element('header').dataset.surface, 'translucent');
+
+    app.run("page = 'Discover'; query = 'dune'; render()");
+    assert.equal(app.element('header').dataset.surface, 'translucent');
+
+    app.run("query = ''; render()");
+    assert.equal(app.element('header').dataset.surface, 'transparent');
+});
