@@ -527,8 +527,17 @@
             </aside>
             <div class="admin-main">
                 <section id="admin-accounts">
-                    <h3>Profiles</h3>
-                    <p id="admin-summary" class="admin-summary tabular-nums"></p>
+                    <div class="admin-profiles-header">
+                        <div>
+                            <h3>Profiles</h3>
+                            <p id="admin-summary" class="admin-summary tabular-nums"></p>
+                        </div>
+                        <div class="admin-search">
+                            <svg class="ui-icon search-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+                            <input id="admin-profile-search" type="search" placeholder="Search profiles…" aria-label="Search profiles" autocomplete="off">
+                            <button id="admin-profile-search-clear" type="button" class="search-clear" aria-label="Clear profile search" hidden><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                        </div>
+                    </div>
                     <div class="admin-table-wrap">
                         <table>
                             <thead>
@@ -537,7 +546,15 @@
                             <tbody id="admin-profile-rows"></tbody>
                         </table>
                     </div>
-                    <p id="admin-empty" hidden>No profiles yet.</p>
+                    <p id="admin-empty" class="admin-empty" hidden>No profiles yet.</p>
+                    <div id="admin-pagination" class="admin-pagination" hidden>
+                        <span id="admin-pagination-status" class="admin-pagination-status tabular-nums"></span>
+                        <div class="admin-pagination-controls">
+                            <button id="admin-page-prev" type="button" class="secondary">Previous</button>
+                            <span id="admin-page-indicator" class="admin-page-indicator tabular-nums"></span>
+                            <button id="admin-page-next" type="button" class="secondary">Next</button>
+                        </div>
+                    </div>
                     <p class="admin-footnote">Reset PIN generates a one-time 4-digit temporary code valid for the next sign-in.</p>
                 </section>
                 <section id="admin-settings-panel" hidden>

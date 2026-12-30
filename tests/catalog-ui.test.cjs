@@ -2135,3 +2135,70 @@ test('header stays transparent at the top of Discover and turns translucent on s
     app.run("query = ''; render()");
     assert.equal(app.element('header').dataset.surface, 'transparent');
 });
+
+test('household admin profiles paginate, filter by search, clear cleanly, and reset on sign-out', async () => {
+    const accounts = Array.from({length: 25}, (_, index) => ({
+        id: `p-${index + 1}`,
+        name: index === 12 ? 'KerwinNoha' : `Viewer ${String(index + 1).padStart(2, '0')}`,
+        avatar: 'star',
+        created_at: '2026-12-20 12:00:00',
+        deleted_at: index >= 23 ? '2026-12-21 12:00:00' : null,
+    }));
+    const app = setup(async url => {
+        if (url === '/superadmin/login') return {ok:true, json:async () => ({authenticated:true})};
+        if (url === '/superadmin/profiles') return {ok:true, json:async () => ({profiles: accounts})};
+        return response([]);
+    });
+    await settle();
+
+    app.element('#admin-pin').value = '123456';
+    await app.element('#superadmin-login').listeners.submit({preventDefault() {}});
+
+    assert.equal(app.element('#admin-summary').textContent, '25 household profiles · 23 active · 2 archived');
+    assert.equal(app.element('#admin-pagination').hidden, false);
+    assert.equal(app.element('#admin-pagination-status').textContent, 'Showing 1–10 of 25');
+    assert.equal(app.element('#admin-page-indicator').textContent, 'Page 1 of 3');
+    assert.equal(app.element('#admin-page-prev').disabled, true);
+    assert.equal(app.element('#admin-page-next').disabled, false);
+    assert.match(app.element('#admin-profile-rows').innerHTML, /Viewer 01/);
+    assert.doesNotMatch(app.element('#admin-profile-rows').innerHTML, /Viewer 11/);
+
+    app.element('.admin-main').scrollTop = 180;
+    app.element('#admin-page-next').listeners.click();
+    assert.equal(app.element('.admin-main').scrollTop, 0);
+    assert.equal(app.element('#admin-pagination-status').textContent, 'Showing 11–20 of 25');
+    assert.equal(app.element('#admin-page-indicator').textContent, 'Page 2 of 3');
+    assert.equal(app.element('#admin-page-prev').disabled, false);
+    assert.match(app.element('#admin-profile-rows').innerHTML, /KerwinNoha/);
+
+    app.element('#admin-page-next').listeners.click();
+    assert.equal(app.element('#admin-pagination-status').textContent, 'Showing 21–25 of 25');
+    assert.equal(app.element('#admin-page-indicator').textContent, 'Page 3 of 3');
+    assert.equal(app.element('#admin-page-next').disabled, true);
+
+    app.element('#admin-profile-search').value = 'kerwin';
+    app.element('#admin-profile-search').listeners.input({target: app.element('#admin-profile-search')});
+    assert.equal(app.element('#admin-profile-search-clear').hidden, false);
+    assert.equal(app.element('#admin-pagination').hidden, false);
+    assert.equal(app.element('#admin-pagination-status').textContent, 'Showing 1–1 of 1 matching');
+    assert.equal(app.element('#admin-page-indicator').textContent, 'Page 1 of 1');
+    assert.match(app.element('#admin-profile-rows').innerHTML, /KerwinNoha/);
+    assert.doesNotMatch(app.element('#admin-profile-rows').innerHTML, /Viewer 01/);
+
+    app.element('#admin-profile-search').value = 'nonexistent';
+    app.element('#admin-profile-search').listeners.input({target: app.element('#admin-profile-search')});
+    assert.equal(app.element('.admin-table-wrap').hidden, true);
+    assert.equal(app.element('#admin-empty').hidden, false);
+    assert.equal(app.element('#admin-empty').textContent, 'No matching profiles.');
+    assert.equal(app.element('#admin-pagination').hidden, true);
+
+    app.element('#admin-profile-search-clear').listeners.click();
+    assert.equal(app.element('#admin-profile-search').value, '');
+    assert.equal(app.element('#admin-profile-search-clear').hidden, true);
+    assert.equal(app.element('.admin-table-wrap').hidden, false);
+    assert.equal(app.element('#admin-pagination-status').textContent, 'Showing 1–10 of 25');
+
+    app.run('showAdminLogin()');
+    assert.equal(app.element('#admin-pagination').hidden, true);
+    assert.equal(app.element('#admin-profile-search').value, '');
+});

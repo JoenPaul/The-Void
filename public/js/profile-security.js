@@ -1,4 +1,6 @@
 let pinSettingsProfile = null, pinSettingsTransition = null, securityBusy = false, resetTarget = null;
+const ADMIN_PROFILES_PER_PAGE = 10;
+let adminAccounts = [], adminProfileQuery = '', adminProfilesPage = 1;
 const adminDateFormat = new Intl.DateTimeFormat(undefined, {month:'short', day:'numeric', year:'numeric'});
 
 function openPinSettings(id, transition = null) {
@@ -73,15 +75,29 @@ $('#change-pin-form').addEventListener('submit', async event => {
 });
 
 let adminMenuOpen = false;
+const adminMobileMedia = window.matchMedia?.('(max-width: 700px)');
+function isMobileAdminViewport() {
+    return Boolean(adminMobileMedia?.matches);
+}
 function setAdminMenu(open) {
     adminMenuOpen = open;
     $('#admin-workspace').setAttribute('data-menu-open', String(open));
-    $('#admin-menu-toggle').setAttribute('aria-expanded', String(open));
+    $('#admin-menu-toggle').setAttribute('aria-expanded', String(isMobileAdminViewport() ? open : !open));
 }
 $('#admin-menu-toggle').addEventListener('click', () => setAdminMenu(!adminMenuOpen));
+$('.admin-main')?.addEventListener('click', () => {
+    if (adminMenuOpen && isMobileAdminViewport()) setAdminMenu(false);
+});
+adminMobileMedia?.addEventListener?.('change', () => setAdminMenu(false));
 
 function showAdminLogin() {
     setAdminMenu(false);
+    adminAccounts = [];
+    adminProfileQuery = '';
+    adminProfilesPage = 1;
+    if ($('#admin-profile-search')) $('#admin-profile-search').value = '';
+    if ($('#admin-profile-search-clear')) $('#admin-profile-search-clear').hidden = true;
+    if ($('#admin-pagination')) $('#admin-pagination').hidden = true;
     $('#admin-menu-toggle').hidden = true;
     $('#superadmin-login').hidden = false;
     $('#admin-workspace').hidden = true;
@@ -133,6 +149,10 @@ $('#superadmin-login').addEventListener('submit', async event => {
         await profileRequest('/superadmin/login', 'POST', {pin:$('#admin-pin').value});
         $('#admin-pin').value = '';
         const result = await profileRequest('/superadmin/profiles');
+        adminProfileQuery = '';
+        adminProfilesPage = 1;
+        if ($('#admin-profile-search')) $('#admin-profile-search').value = '';
+        if ($('#admin-profile-search-clear')) $('#admin-profile-search-clear').hidden = true;
         $('#superadmin-login').hidden = true;
         $('#admin-workspace').hidden = false;
         $('#admin-menu-toggle').hidden = false;
@@ -241,14 +261,43 @@ function formatAdminDate(raw) {
     return Number.isNaN(parsed.getTime()) ? raw : adminDateFormat.format(parsed);
 }
 
-function renderAdminProfiles(accounts) {
+function renderAdminProfiles(accounts = adminAccounts) {
+    adminAccounts = accounts;
     const activeCount = accounts.filter(profile => !profile.deleted_at).length;
     const archivedCount = accounts.length - activeCount;
     if ($('#admin-summary')) {
         $('#admin-summary').textContent = `${accounts.length} household ${accounts.length === 1 ? 'profile' : 'profiles'} · ${activeCount} active · ${archivedCount} archived`;
     }
-    $('#admin-empty').hidden = accounts.length !== 0;
-    $('#admin-profile-rows').innerHTML = accounts.map(profile => {
+    const query = adminProfileQuery.trim().toLowerCase();
+    const filtered = query
+        ? accounts.filter(profile => String(profile.name || '').toLowerCase().includes(query))
+        : accounts;
+    const totalPages = Math.max(1, Math.ceil(filtered.length / ADMIN_PROFILES_PER_PAGE));
+    adminProfilesPage = Math.min(Math.max(1, adminProfilesPage), totalPages);
+    const start = (adminProfilesPage - 1) * ADMIN_PROFILES_PER_PAGE;
+    const pageItems = filtered.slice(start, start + ADMIN_PROFILES_PER_PAGE);
+
+    if ($('.admin-table-wrap')) $('.admin-table-wrap').hidden = filtered.length === 0;
+    $('#admin-empty').hidden = filtered.length !== 0;
+    if (filtered.length === 0) {
+        $('#admin-empty').textContent = accounts.length === 0 ? 'No profiles yet.' : 'No matching profiles.';
+    }
+    if ($('#admin-pagination')) {
+        const showPagination = filtered.length > 0 && (totalPages > 1 || Boolean(query));
+        $('#admin-pagination').hidden = !showPagination;
+        if (showPagination) {
+            const end = start + pageItems.length;
+            if ($('#admin-pagination-status')) {
+                $('#admin-pagination-status').textContent = `Showing ${start + 1}–${end} of ${filtered.length}${query ? ' matching' : ''}`;
+            }
+            if ($('#admin-page-indicator')) {
+                $('#admin-page-indicator').textContent = `Page ${adminProfilesPage} of ${totalPages}`;
+            }
+            if ($('#admin-page-prev')) $('#admin-page-prev').disabled = adminProfilesPage <= 1;
+            if ($('#admin-page-next')) $('#admin-page-next').disabled = adminProfilesPage >= totalPages;
+        }
+    }
+    $('#admin-profile-rows').innerHTML = pageItems.map(profile => {
         const archived = Boolean(profile.deleted_at);
         const actions = archived
             ? `<button type="button" class="secondary" data-unarchive-profile="${escapeHtml(profile.id)}">Restore profile</button>`
@@ -278,6 +327,34 @@ function renderAdminProfiles(accounts) {
         $('#admin-reset').showModal();
     }));
 }
+
+$('#admin-profile-search')?.addEventListener('input', event => {
+    adminProfileQuery = event.target.value;
+    adminProfilesPage = 1;
+    if ($('#admin-profile-search-clear')) $('#admin-profile-search-clear').hidden = !adminProfileQuery;
+    renderAdminProfiles();
+});
+$('#admin-profile-search-clear')?.addEventListener('click', () => {
+    adminProfileQuery = '';
+    adminProfilesPage = 1;
+    if ($('#admin-profile-search')) {
+        $('#admin-profile-search').value = '';
+        $('#admin-profile-search').focus();
+    }
+    if ($('#admin-profile-search-clear')) $('#admin-profile-search-clear').hidden = true;
+    renderAdminProfiles();
+});
+$('#admin-page-prev')?.addEventListener('click', () => {
+    if (adminProfilesPage <= 1) return;
+    adminProfilesPage -= 1;
+    if ($('.admin-main')) $('.admin-main').scrollTop = 0;
+    renderAdminProfiles();
+});
+$('#admin-page-next')?.addEventListener('click', () => {
+    adminProfilesPage += 1;
+    if ($('.admin-main')) $('.admin-main').scrollTop = 0;
+    renderAdminProfiles();
+});
 
 function closeProfileMenu() {
     $('#profile-menu').hidden = true;
