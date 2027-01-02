@@ -8,7 +8,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 const response = results => ({ ok: true, json: async () => ({source: 'tmdb', results, page: 1, has_more: true}) });
 const title = (id, name) => ({id, title: name, type: 'Movies', year: '2024', genre: 'Drama', genres: ['Drama'], rating: '8', image: null, description: 'A story.'});
 
-function setup(fetch, storage = new Map(), database = {profiles:new Map([['joen',{id:'joen',name:'Joen'}],['guest',{id:'guest',name:'Guest'}]]), lists:new Map(), failWrites:false}, withReleases = false, genreFilters = []) {
+function setup(fetch, storage = new Map(), database = {profiles:new Map([['joen',{id:'joen',name:'Joen'}],['guest',{id:'guest',name:'Guest'}]]), lists:new Map(), failWrites:false}, withReleases = false, genreFilters = [], pageButtons = []) {
     database.history ||= new Map();
     const elements = new Map();
     const timers = new Map();
@@ -24,7 +24,7 @@ function setup(fetch, storage = new Map(), database = {profiles:new Map([['joen'
         return elements.get(selector);
     }
     const context = vm.createContext({
-        document: {querySelector: element, querySelectorAll: selector => selector === '[data-genre]' ? genreFilters : [],addEventListener() {}},
+        document: {querySelector: element, querySelectorAll: selector => selector === '[data-genre]' ? genreFilters : selector === '[data-page]' ? pageButtons : [],addEventListener() {}},
         localStorage: {
             get length() { return storage.size; },
             key: index => [...storage.keys()][index] ?? null,
@@ -2201,4 +2201,68 @@ test('household admin profiles paginate, filter by search, clear cleanly, and re
     app.run('showAdminLogin()');
     assert.equal(app.element('#admin-pagination').hidden, true);
     assert.equal(app.element('#admin-profile-search').value, '');
+});
+
+test('opening My list clears active search and genre filters and refreshes saved titles from the server', async () => {
+    const pageButtons = ['Discover', 'Movies', 'Series', 'My list'].map(name => ({
+        dataset: {page: name}, listeners: {}, attributes: {},
+        classList: {toggle() {}},
+        setAttribute(key, value) { this.attributes[key] = value; },
+        addEventListener(event, handler) { this.listeners[event] = handler; },
+    }));
+    const app = setup(async () => response([title('movie:42', 'Interstellar')]), new Map([['void.active', JSON.stringify('joen')]]), undefined, false, [], pageButtons);
+    await settle();
+    await signInRememberedProfile(app);
+    await app.run("toggleSave('movie:42')");
+
+    // Simulate a title saved on another device/tab after login
+    app.database.lists.get('joen').set('movie:99', title('movie:99', 'Arrival'));
+
+    // Activate a search query and genre filter on Discover
+    app.run("genre = 'Horror'; query = 'nonexistent'; $('#search').value = 'nonexistent'; render()");
+
+    // Clicking My list should clear the active search/genre filter and sync from server
+    pageButtons.find(button => button.dataset.page === 'My list').listeners.click();
+    await settle();
+
+    assert.equal(app.run('page'), 'My list');
+    assert.equal(app.run('genre'), 'All');
+    assert.equal(app.run('query'), '');
+    assert.equal(app.element('#search').value, '');
+    assert.match(app.element('#catalog').innerHTML, /Interstellar/);
+    assert.match(app.element('#catalog').innerHTML, /Arrival/);
+});
+
+test('an invalid legacy localStorage title does not hide server-saved titles in My list', async () => {
+    const pageButtons = ['Discover', 'My list'].map(name => ({
+        dataset: {page: name}, listeners: {}, attributes: {},
+        classList: {toggle() {}},
+        setAttribute(key, value) { this.attributes[key] = value; },
+        addEventListener(event, handler) { this.listeners[event] = handler; },
+    }));
+    const storage = new Map([
+        ['void.active', JSON.stringify('joen')],
+        ['void.lists', JSON.stringify({joen: ['movie:bad']})],
+        ['void.saved-titles', JSON.stringify([{id: 'movie:bad', title: 'Broken legacy', year: '123456789', type: 'Movies', genre: 'Drama', genres: ['Drama'], rating: '7.0', image: null, description: 'Old item.'}])],
+    ]);
+    const database = {profiles: new Map([['joen', {id: 'joen', name: 'Joen'}]]), lists: new Map([['joen', new Map([['movie:77', title('movie:77', 'Server Saved Title')]])]]), failWrites: false};
+    const app = setup(async () => response([]), storage, database, false, [], pageButtons);
+    await settle();
+
+    // Simulate server rejecting the invalid legacy PUT with 422
+    app.run(`const __origFetch = fetch; fetch = async (url, options = {}) => {
+        if (options.method === 'PUT' && String(url).includes('movie%3Abad')) {
+            return {ok: false, status: 422, json: async () => ({errors: {year: ['Invalid year.']}})};
+        }
+        return __origFetch(url, options);
+    };`);
+
+    await signInRememberedProfile(app);
+    await settle();
+
+    pageButtons.find(button => button.dataset.page === 'My list').listeners.click();
+    await settle();
+
+    assert.equal(app.run("watchlistErrors.has('joen')"), false);
+    assert.match(app.element('#catalog').innerHTML, /Server Saved Title/);
 });

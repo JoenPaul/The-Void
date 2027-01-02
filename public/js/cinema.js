@@ -220,20 +220,27 @@ function titlePayload(movie) {
 }
 async function readWatchlist(id) {
     const result = await profileRequest('/profiles/' + encodeURIComponent(id) + '/watchlist');
+    const titles = Array.isArray(result.titles) ? result.titles.filter(movie => movie && typeof movie.id === 'string') : [];
+    titles.forEach(movie => titleIndex.set(movie.id, movie));
+    savedLists[id] = titles.map(movie => movie.id);
     const imports = read('void.database-imported.v1', {});
     if (!imports[id]) {
         for (const titleId of legacyLists[id] || []) {
             const movie = titleIndex.get(titleId);
-            if (movie && !result.titles.some(item => item.id === movie.id)) {
-                await profileRequest('/profiles/' + encodeURIComponent(id) + '/watchlist/' + encodeURIComponent(movie.id), 'PUT', titlePayload(movie));
-                result.titles.push(movie);
+            if (movie && !titles.some(item => item.id === movie.id)) {
+                try {
+                    await profileRequest('/profiles/' + encodeURIComponent(id) + '/watchlist/' + encodeURIComponent(movie.id), 'PUT', titlePayload(movie));
+                    titles.push(movie);
+                    titleIndex.set(movie.id, movie);
+                    savedLists[id] = titles.map(item => item.id);
+                } catch (error) {
+                    if (error?.status !== 422) throw error;
+                }
             }
         }
         imports[id] = true;
         write('void.database-imported.v1', imports);
     }
-    result.titles.forEach(movie => titleIndex.set(movie.id, movie));
-    savedLists[id] = result.titles.map(movie => movie.id);
 }
 function syncWatchlist(id) {
     if (watchlistLoads.has(id)) return watchlistLoads.get(id);
@@ -619,6 +626,8 @@ function updateSaveButtons() {
     });
     if ($('#detail-save') && currentMovie) {
         const isSaved = saved().includes(currentMovie.id);
+        $('#detail-save').classList?.toggle('is-saved', isSaved);
+        $('#detail-save').setAttribute('aria-pressed', String(isSaved));
         $('#detail-save').disabled = !profilesReady || watchlistLoads.has(activeProfile?.id) || watchlistErrors.has(activeProfile?.id) || pendingSaves.has(activeProfile?.id + ':' + currentMovie.id);
         $('#detail-save').innerHTML = isSaved ? `${cinemaIcon('check')}<span>Remove from my list</span>` : `${cinemaIcon('bookmark')}<span>Add to my list</span>`;
     }
@@ -941,7 +950,7 @@ function render(patchedRowIndex = null) {
     const local = page === 'My list' || catalogMode !== 'tmdb';
     let filtered = page === 'My list' ? saved().map(id => titleIndex.get(id)).filter(Boolean) : catalog;
     if (local) {
-        filtered = filtered.filter(movie => (genre === 'All' || (movie.genres || [movie.genre]).includes(genre)
+        filtered = filtered.filter(movie => (genre === 'All' || (movie.genres?.length ? movie.genres : [movie.genre]).includes(genre)
             || (movie.type === 'Series' && ['Sci-Fi','Fantasy'].includes(genre) && movie.genres?.includes('Sci-Fi & Fantasy'))
             || (movie.type === 'Series' && ['Action','Adventure'].includes(genre) && movie.genres?.includes('Action & Adventure')))
             && movie.title.toLowerCase().includes(query.toLowerCase())
@@ -957,7 +966,7 @@ function render(patchedRowIndex = null) {
     if ($('#clear-genre-filter')) $('#clear-genre-filter').hidden = !(genre !== 'All' && !query);
     $('.catalog-status').hidden = showHero && !requestFailed && !unavailableSources.length;
     $('#section-title').textContent = query
-        ? `Results for “${query}”`
+        ? (page === 'My list' ? `My list — “${query}”` : `Results for “${query}”`)
         : filteredDiscover
             ? `${genre} — Movies & Series`
             : page === 'My list'
@@ -1290,11 +1299,15 @@ document.querySelectorAll('a.brand[href="/"]').forEach(link => link.addEventList
 }));
 
 document.querySelectorAll('[data-page]').forEach(button => button.addEventListener('click', () => {
-    if (page === button.dataset.page && genre === 'All' && !query && !catalogGallery) return;
-    page = button.dataset.page;
+    const targetPage = button.dataset.page;
+    if (page === targetPage && genre === 'All' && !query && !catalogGallery) {
+        if (targetPage === 'My list' && activeProfile) syncWatchlist(activeProfile.id);
+        return;
+    }
+    page = targetPage;
     catalogCollection = 'popular';
     closeMoreGenres();
-    if (page === 'Discover') {
+    if (page === 'Discover' || page === 'My list') {
         genre = 'All';
         query = '';
         searchPending = false;
@@ -1303,6 +1316,7 @@ document.querySelectorAll('[data-page]').forEach(button => button.addEventListen
     }
     syncNavCurrent();
     animateBrowseEntrance();
+    if (page === 'My list' && activeProfile) syncWatchlist(activeProfile.id);
     loadCatalog();
 }));
 
