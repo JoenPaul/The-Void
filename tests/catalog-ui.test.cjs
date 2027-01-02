@@ -242,7 +242,7 @@ test('a partial catalog failure keeps available titles and offers retry', async 
     assert.equal(app.element('#catalog-retry').hidden, false);
 });
 
-test('movie player uses BingeAPI primary inside the sandbox and resumes only trusted progress for the selected profile', async () => {
+test('movie player uses BingeAPI primary without iframe sandbox and resumes only trusted progress for the selected profile', async () => {
     const storage = new Map([['void.active', JSON.stringify('joen')]]);
     const app = setup(async url => url.startsWith('/playback/') ? {ok:true,json:async () => ({type:'movie',id:'42',seasons:[]})} : response([title('movie:42','Watch this')]), storage);
     await settle();
@@ -258,7 +258,7 @@ test('movie player uses BingeAPI primary inside the sandbox and resumes only tru
     assert.equal(app.element('#playback-provider').textContent,'Using primary stream player. Backup available.');
     assert.equal(app.element('#switch-anime-player').hidden,false);
     assert.equal(app.element('#switch-anime-player').textContent,'Having trouble? Switch to backup player');
-    assert.match(html, /sandbox="allow-scripts allow-same-origin allow-presentation"/);
+    assert.doesNotMatch(html, /\bsandbox=/);
     assert.doesNotMatch(html, /allow-popups|test-csrf|joen/);
     app.run("handlePlayerMessage({origin:'https://evil.example',source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:600}})");
     app.run("handlePlayerMessage({origin:'https://evil.example',source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:120}})");
@@ -1872,10 +1872,12 @@ test('switching non-anime players toggles between BingeAPI primary and CineSrc b
     const frame = app.element('#player-frame');
     const button = app.element('#switch-anime-player');
     assert.match(frame.innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42/);
+    assert.doesNotMatch(frame.innerHTML, /\bsandbox=/);
     assert.equal(button.textContent, 'Having trouble? Switch to backup player');
     app.send('play', {currentTime: 95, duration: 600});
     button.listeners.click();
     assert.match(frame.innerHTML, /https:\/\/cinesrc\.st\/embed\/movie\/42.*autoplay=true.*continueprompt=false.*t=95/);
+    assert.match(frame.innerHTML, /sandbox="allow-scripts allow-same-origin allow-presentation"/);
     assert.equal(button.textContent, 'Switch to primary player');
     assert.equal(app.element('#playback-provider').textContent, 'Using backup stream player.');
     assert.equal(app.element('#player-connection').href, 'https://cinesrc.st');
@@ -1892,6 +1894,7 @@ test('switching non-anime players toggles between BingeAPI primary and CineSrc b
     // Switch back to BingeAPI primary -> preserves 210s via pendingSeek and resets on next openPlayer
     button.listeners.click();
     assert.match(frame.innerHTML, /https:\/\/bingeapi\.st\/embed\/movie\/42.*autoplay=1.*resume=0/);
+    assert.doesNotMatch(frame.innerHTML, /\bsandbox=/);
     assert.equal(app.run('sourceSession.pendingSeek'), 210);
     assert.equal(button.textContent, 'Having trouble? Switch to backup player');
     assert.equal(app.element('#player-connection').href, 'https://bingeapi.st');

@@ -720,10 +720,11 @@ function mountPlayer(progress, {resume = false, introStatus, autoplayOverride = 
 
 function insertPlayer(url) {
     const isBackup = url.origin === animeBackupOrigin || url.origin === playerBackupOrigin;
+    const sandboxAttr = url.origin === playerOrigin ? '' : ' sandbox="allow-scripts allow-same-origin allow-presentation"';
     $('#playback-provider').textContent = isBackup
         ? 'Using backup stream player.'
         : 'Using primary stream player. Backup available.';
-    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-presentation"></iframe>`;
+    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" referrerpolicy="no-referrer"${sandboxAttr}></iframe>`;
     if (activeParty && !activeParty.is_host) {
         $('#player-status').textContent = `Playback synced to ${activeParty.host_name} · Only the host can control playback.`;
     } else if (activeParty?.is_host) {
