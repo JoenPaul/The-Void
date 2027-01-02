@@ -372,15 +372,18 @@
         </div>
         <div class="player-workspace">
             <div class="player-stage">
-                <div id="player-screen">
-                    <div id="resume-choice" role="group" aria-labelledby="resume-label" hidden>
-                        <strong id="resume-label"></strong>
-                        <div class="resume-actions">
-                            <button type="button" class="primary" id="resume-continue">Continue</button>
-                            <button type="button" class="secondary" id="resume-restart">Start over</button>
+                <div class="player-frame-wrap">
+                    <div id="player-screen">
+                        <div id="resume-choice" role="group" aria-labelledby="resume-label" hidden>
+                            <strong id="resume-label"></strong>
+                            <div class="resume-actions">
+                                <button type="button" class="primary" id="resume-continue">Continue</button>
+                                <button type="button" class="secondary" id="resume-restart">Start over</button>
+                            </div>
                         </div>
+                        <div id="player-frame"></div>
+                        <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
                     </div>
-                    <div id="player-frame"></div>
                     <div id="episode-overlay">
                         <div id="intro-controls" hidden>
                             <button type="button" id="skip-intro">
@@ -393,7 +396,6 @@
                             <button type="button" id="cancel-next" aria-label="Cancel automatic next episode"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
                         </div>
                     </div>
-                    <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
                 </div>
                 <div id="playback-recovery" class="playback-recovery" role="alert" hidden>
                     <span class="recovery-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg></span>

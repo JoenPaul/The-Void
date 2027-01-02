@@ -2374,6 +2374,10 @@ dialog::backdrop {
     min-width: 0;
 }
 
+.player-frame-wrap {
+    position: relative;
+}
+
 #player-screen {
     position: relative;
     aspect-ratio: 16 / 9;
@@ -2469,7 +2473,7 @@ dialog::backdrop {
 #episode-overlay {
     position: absolute;
     right: 20px;
-    bottom: clamp(128px, 22%, 200px);
+    bottom: clamp(124px, 22%, 190px);
     z-index: 8;
     display: flex;
     align-items: center;
@@ -2479,7 +2483,7 @@ dialog::backdrop {
 
 #episode-overlay:popover-open {
     position: fixed;
-    inset: auto 20px clamp(128px, 22dvh, 200px) auto;
+    inset: auto 20px clamp(124px, 22dvh, 190px) auto;
     margin: 0;
     padding: 0;
     border: 0;
@@ -4009,30 +4013,79 @@ dialog::backdrop {
         min-height: 44px;
     }
 
-    #episode-overlay {
-        right: 12px;
-        bottom: clamp(84px, 28%, 128px);
+    #episode-overlay:not(:popover-open) {
+        position: static;
+        margin-top: 10px;
+        justify-content: flex-end;
+        pointer-events: auto;
+    }
+
+    #episode-overlay:not(:popover-open):not(:has(> :not([hidden]))) {
+        display: none;
+    }
+
+    #episode-overlay:not(:popover-open) #intro-controls,
+    #episode-overlay:not(:popover-open) #up-next {
+        width: 100%;
+    }
+
+    #episode-overlay:not(:popover-open) #skip-intro,
+    #episode-overlay:not(:popover-open) #play-next {
+        flex: 1;
+        justify-content: center;
+        min-height: 40px;
+        padding: 0 14px;
+        font-size: 13px;
+        background: var(--surface);
+    }
+
+    #episode-overlay:not(:popover-open) #cancel-next {
+        width: 40px;
+        height: 40px;
+        flex: none;
     }
 
     #episode-overlay:popover-open {
-        inset: auto 12px clamp(84px, 26dvh, 140px) auto;
+        inset: auto 12px clamp(80px, 22dvh, 120px) auto;
     }
 
-    #intro-end,
-    #skip-intro,
-    #play-next {
-        min-height: 36px;
+    #episode-overlay:popover-open #skip-intro,
+    #episode-overlay:popover-open #play-next {
+        min-height: 34px;
         padding: 0 12px;
-        font-size: 13px;
+        font-size: 12px;
     }
 
-    #cancel-next {
-        width: 36px;
-        height: 36px;
+    #episode-overlay:popover-open #cancel-next {
+        width: 34px;
+        height: 34px;
     }
 
     #profile-menu button {
         min-height: 44px;
+    }
+}
+
+@media (max-height: 500px) {
+    #episode-overlay {
+        right: 12px;
+        bottom: clamp(76px, 22%, 116px);
+    }
+
+    #episode-overlay:popover-open {
+        inset: auto 12px clamp(76px, 22dvh, 116px) auto;
+    }
+
+    #skip-intro,
+    #play-next {
+        min-height: 34px;
+        padding: 0 12px;
+        font-size: 12px;
+    }
+
+    #cancel-next {
+        width: 34px;
+        height: 34px;
     }
 }
 

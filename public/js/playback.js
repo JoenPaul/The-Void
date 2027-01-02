@@ -1511,7 +1511,9 @@ $('#skip-intro').addEventListener('click', () => {
 
 function syncFullscreenControls() {
     const overlay = $('#episode-overlay');
-    if (document.fullscreenElement && document.fullscreenElement === $('#cinesrc-player') && overlay.showPopover) {
+    const inFullscreen = Boolean(document.fullscreenElement)
+        && (document.fullscreenElement === $('#cinesrc-player') || document.fullscreenElement === $('#player-screen'));
+    if (inFullscreen && overlay.showPopover) {
         overlay.popover = 'manual';
         if (!overlay.matches(':popover-open')) overlay.showPopover();
     } else if (overlay.popover) {
