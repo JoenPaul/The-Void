@@ -1066,11 +1066,13 @@ test('same-season navigation saves progress once and leaves unchanged episode ti
 });
 
 test('backup CineSrc series allow manual intro skipping and follow automatic episode changes without replacing the player', async () => {
-    const app = seriesPlayer(async url => seasonResponse(Number(url.split('/').pop()),[{number:1},{number:2}]));
+    const app = seriesPlayer(async url => seasonResponse(Number(url.split('/').pop()),[{number:1},{number:2}]),
+        async () => ({ok:true,json:async () => ({status:'timed',start:5,end:85})}));
     await settle();
     await signInRememberedProfile(app);
     await app.run("openPlayer('tv:42')");
     app.element('#switch-anime-player').listeners.click();
+    await settle();
     const frame = app.element('#player-frame');
     assert.match(frame.innerHTML,/https:\/\/cinesrc\.st\/embed\/tv\/42/);
     assert.match(frame.innerHTML,/autonext=false/);
@@ -1078,6 +1080,7 @@ test('backup CineSrc series allow manual intro skipping and follow automatic epi
     const send = data => app.run(`handlePlayerMessage({origin:playerBackupOrigin,source:$('#cinesrc-player').contentWindow,data:${JSON.stringify(data)}})`);
     send({type:'cinesrc:play'});
     send({type:'cinesrc:timeupdate',currentTime:10,duration:1200});
+    assert.equal(app.element('#intro-controls').hidden,true);
     send({type:'cinesrc:skipintro',time:85});
     send({type:'cinesrc:seeked',currentTime:85,duration:1200});
     assert.equal(app.element('#intro-controls').hidden,true);
@@ -1194,7 +1197,7 @@ test('episode prompts stay hidden during dialogue and the intro, then count down
     assert.equal(app.element('#up-next').hidden,true);
 });
 
-test('manual intro fallback seeks to a saved series timestamp and never jumps backwards', async () => {
+test('missing intro metadata never shows a fallback skip button', async () => {
     const app = seriesPlayer(async () => seasonResponse(1,[{number:1},{number:2}]), async () => ({ok:true,json:async () => ({status:'missing'})}));
     await settle();
     await signInRememberedProfile(app);
@@ -1204,40 +1207,19 @@ test('manual intro fallback seeks to a saved series timestamp and never jumps ba
     const send = (type,position) => {
         app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'duration',info:1200}})");
         if (type === 'timeupdate') app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}})`);
-        else if (type === 'seeked') app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'seek',info:${position}}})`);
         else if (type === 'play') {
             app.run(`handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'time',info:${position}}})`);
             app.run("handlePlayerMessage({origin:playerOrigin,source:$('#cinesrc-player').contentWindow,data:{source:'bingeapi_player',event:'play',info:null}})");
         }
     };
-    const controls = app.element('#intro-controls'), select = app.element('#intro-end'), skip = app.element('#skip-intro');
+    const controls = app.element('#intro-controls'), skip = app.element('#skip-intro');
     assert.equal(controls.hidden,true);
     send('play',18);
     await settle();
-    assert.equal(controls.hidden,false);
-    assert.equal(select.value,'90');
-    select.value = '105';
-    select.listeners.change();
+    assert.equal(controls.hidden,true);
+    skip.listeners.click();
     assert.equal(messages.length,0);
-    skip.listeners.click();
-    assert.deepEqual(messages,[['seek',105,'https://bingeapi.st']]);
-    send('seeked',105);
-    assert.equal(controls.hidden,true);
-    send('seeked',1);
-    assert.equal(controls.hidden,false);
-    skip.listeners.click();
-    assert.equal(messages.length,2);
-    send('timeupdate',106);
-    assert.equal(controls.hidden,true);
-    send('timeupdate',15);
-    assert.equal(controls.hidden,false);
-    app.run('playSelectedEpisode(2)');
-    await settle();
-    assert.equal(select.value,'105');
-    send('play',110);
-    skip.listeners.click();
-    assert.equal(messages.length,2);
-    send('timeupdate',181);
+    send('timeupdate',60);
     assert.equal(controls.hidden,true);
 });
 
@@ -1245,7 +1227,7 @@ test('a temporary metadata failure retries in the background without interruptin
     let calls = 0;
     const app = seriesPlayer(async () => seasonResponse(1,[{number:1}]), async () => {
         calls++;
-        return calls === 1 ? {ok:false,status:503} : {ok:true,json:async () => ({status:'missing'})};
+        return calls === 1 ? {ok:false,status:503} : {ok:true,json:async () => ({status:'timed',start:10,end:90})};
     });
     await settle();
     await signInRememberedProfile(app);
@@ -1260,6 +1242,7 @@ test('a temporary metadata failure retries in the background without interruptin
     await settle();
     assert.equal(calls,2);
     assert.equal(app.element('#intro-controls').hidden,false);
+    assert.equal(app.element('#skip-intro-label').textContent,'Skip intro · 01:30');
     assert.equal(app.element('#player-frame').innerHTML,frame);
 });
 

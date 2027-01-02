@@ -2392,8 +2392,7 @@ dialog::backdrop {
     display: block;
 }
 
-#resume-choice,
-.playback-recovery {
+#resume-choice {
     position: absolute;
     inset: 0;
     z-index: 6;
@@ -2407,45 +2406,70 @@ dialog::backdrop {
     text-align: center;
 }
 
+.playback-recovery {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px 16px;
+    padding: 14px 16px;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--danger-border);
+    background: var(--surface);
+    text-align: left;
+}
+
 .recovery-icon {
     display: grid;
     place-items: center;
-    width: 52px;
-    height: 52px;
+    flex: none;
+    width: 40px;
+    height: 40px;
     border-radius: var(--radius-pill);
     border: 1px solid var(--border-strong);
-    background: var(--surface);
+    background: var(--panel);
     color: var(--accent-ink);
 }
 
 .recovery-icon .ui-icon {
-    width: 24px;
-    height: 24px;
+    width: 20px;
+    height: 20px;
+}
+
+.recovery-copy {
+    flex: 1 1 220px;
+    min-width: 0;
+    display: grid;
+    gap: 4px;
 }
 
 .playback-recovery h3 {
-    font-size: 20px;
+    font-size: 15px;
+    line-height: 1.3;
 }
 
 .playback-recovery p {
-    max-width: 440px;
     color: var(--muted);
-    font-size: 14px;
+    font-size: 13px;
+    line-height: 1.45;
 }
 
 .resume-actions,
 .recovery-actions {
     display: flex;
     flex-wrap: wrap;
+    align-items: center;
     justify-content: center;
-    gap: 10px;
-    margin-top: 4px;
+    gap: 8px;
+}
+
+.playback-recovery .recovery-actions {
+    margin-left: auto;
 }
 
 #episode-overlay {
     position: absolute;
     right: 20px;
-    bottom: 24px;
+    bottom: clamp(128px, 22%, 200px);
     z-index: 8;
     display: flex;
     align-items: center;
@@ -2455,7 +2479,7 @@ dialog::backdrop {
 
 #episode-overlay:popover-open {
     position: fixed;
-    inset: auto 20px 24px auto;
+    inset: auto 20px clamp(128px, 22dvh, 200px) auto;
     margin: 0;
     padding: 0;
     border: 0;
@@ -3966,6 +3990,45 @@ dialog::backdrop {
 
     #switch-anime-player {
         min-height: 44px;
+    }
+
+    .playback-recovery {
+        align-items: flex-start;
+        padding: 12px 14px;
+    }
+
+    .playback-recovery .recovery-actions {
+        width: 100%;
+        margin-left: 0;
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    }
+
+    .playback-recovery .recovery-actions button {
+        width: 100%;
+        min-height: 44px;
+    }
+
+    #episode-overlay {
+        right: 12px;
+        bottom: clamp(84px, 28%, 128px);
+    }
+
+    #episode-overlay:popover-open {
+        inset: auto 12px clamp(84px, 26dvh, 140px) auto;
+    }
+
+    #intro-end,
+    #skip-intro,
+    #play-next {
+        min-height: 36px;
+        padding: 0 12px;
+        font-size: 13px;
+    }
+
+    #cancel-next {
+        width: 36px;
+        height: 36px;
     }
 
     #profile-menu button {

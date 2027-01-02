@@ -478,24 +478,23 @@ function updateEpisodeControls() {
         if ($('#play-next').textContent !== text) $('#play-next').textContent = text;
     }
     const controls = $('#intro-controls');
-    if (isAnime()) {
+    if (isAnime() || sourceSession?.origin === playerBackupOrigin) {
         controls.hidden = true;
         return;
     }
     const timed = activeIntro();
-    const fallback = sourceSession?.intro?.status === 'missing' && latestPlaybackTime?.position < 180;
-    const target = timed?.end ?? (fallback ? Number($('#intro-end').value) : 0);
+    const target = timed?.end ?? 0;
     const visible = !next && playbackData?.type === 'tv' && playbackStarted && latestPlaybackTime
         && (!activeParty || activeParty.is_host) && !sourceSession?.nativeIntroUsed
-        && latestPlaybackTime.duration > 30 && latestPlaybackTime.position < target;
+        && Boolean(timed) && latestPlaybackTime.duration > 30 && latestPlaybackTime.position < target;
     if (controls.hidden !== !visible) controls.hidden = !visible;
     if (!visible) return;
-    if ($('#intro-end').hidden !== Boolean(timed)) $('#intro-end').hidden = Boolean(timed);
+    if ($('#intro-end')) $('#intro-end').hidden = true;
     const labelText = `Skip intro · ${formatClock(target)}`;
     if ($('#skip-intro-label') && $('#skip-intro-label').textContent !== labelText) {
         $('#skip-intro-label').textContent = labelText;
     }
-    const disabled = (!timed && !validIntroEnd(target)) || target <= latestPlaybackTime.position || target >= latestPlaybackTime.duration;
+    const disabled = target <= latestPlaybackTime.position || target >= latestPlaybackTime.duration;
     if ($('#skip-intro').disabled !== disabled) $('#skip-intro').disabled = disabled;
 }
 
@@ -707,7 +706,7 @@ function mountPlayer(progress, {resume = false, introStatus, autoplayOverride = 
     sourceSession.pendingSeek = origin === playerOrigin && !isGuest && (startPosition > 10 || (resume && startPosition > 0))
         ? startPosition
         : null;
-    if (playbackData.type === 'tv') {
+    if (playbackData.type === 'tv' && $('#intro-end')) {
         const introEnd = read(introPreferenceKey(), 90);
         $('#intro-end').value = String(validIntroEnd(introEnd) ? introEnd : 90);
     }
@@ -724,7 +723,7 @@ function insertPlayer(url) {
     $('#playback-provider').textContent = isBackup
         ? 'Using backup stream player.'
         : 'Using primary stream player. Backup available.';
-    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" referrerpolicy="no-referrer"${sandboxAttr}></iframe>`;
+    $('#player-frame').innerHTML = `<iframe id="cinesrc-player" src="${escapeHtml(url.href)}" title="${escapeHtml(playbackTitle.title)} video player" allow="autoplay; fullscreen; picture-in-picture; encrypted-media" allowfullscreen referrerpolicy="no-referrer"${sandboxAttr}></iframe>`;
     if (activeParty && !activeParty.is_host) {
         $('#player-status').textContent = `Playback synced to ${activeParty.host_name} · Only the host can control playback.`;
     } else if (activeParty?.is_host) {
@@ -1476,7 +1475,7 @@ $('#cancel-next').addEventListener('click', () => {
     if (sourceSession) sourceSession.cancelledNext = true;
     $('#up-next').hidden = true;
 });
-$('#intro-end').addEventListener('change', () => {
+$('#intro-end')?.addEventListener('change', () => {
     const target = Number($('#intro-end').value);
     if (playbackData?.type !== 'tv' || !validIntroEnd(target)) return;
     write(introPreferenceKey(), target);
@@ -1502,8 +1501,8 @@ function sendPlayerCommand(command, args = []) {
 }
 $('#skip-intro').addEventListener('click', () => {
     updateEpisodeControls();
-    if ($('#intro-controls').hidden || $('#skip-intro').disabled) return;
-    const target = activeIntro()?.end ?? Number($('#intro-end').value);
+    const target = activeIntro()?.end;
+    if ($('#intro-controls').hidden || $('#skip-intro').disabled || !Number.isFinite(target)) return;
     const iframe = $('#cinesrc-player');
     if (!iframe?.contentWindow) return;
     sendPlayerCommand('seek', [target]);

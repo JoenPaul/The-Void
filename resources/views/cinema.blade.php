@@ -380,26 +380,12 @@
                             <button type="button" class="secondary" id="resume-restart">Start over</button>
                         </div>
                     </div>
-                    <div id="playback-recovery" class="playback-recovery" role="alert" hidden>
-                        <span class="recovery-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg></span>
-                        <h3>This stream stopped responding</h3>
-                        <p id="playback-recovery-text">Your playback position is saved. Switch to the backup player or reload without losing your place.</p>
-                        <div class="recovery-actions">
-                            <button type="button" id="recovery-switch-player" class="primary" hidden>Switch to backup player</button>
-                            <button type="button" id="retry-player" class="secondary" hidden>Reload stream</button>
-                        </div>
-                    </div>
                     <div id="player-frame"></div>
                     <div id="episode-overlay">
                         <div id="intro-controls" hidden>
-                            <select id="intro-end" aria-label="Intro end time">
-                                @foreach ([30, 45, 60, 75, 90, 105, 120, 135, 150, 165, 180] as $seconds)
-                                    <option value="{{ $seconds }}">{{ gmdate('i:s', $seconds) }}</option>
-                                @endforeach
-                            </select>
                             <button type="button" id="skip-intro">
                                 <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 5v14l11-7-11-7ZM19 5v14"/></svg>
-                                <span id="skip-intro-label" class="tabular-nums">Skip intro · 01:30</span>
+                                <span id="skip-intro-label" class="tabular-nums">Skip intro</span>
                             </button>
                         </div>
                         <div id="up-next" hidden>
@@ -408,6 +394,17 @@
                         </div>
                     </div>
                     <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen"><svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+                </div>
+                <div id="playback-recovery" class="playback-recovery" role="alert" hidden>
+                    <span class="recovery-icon" aria-hidden="true"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 8v4m0 4h.01"/></svg></span>
+                    <div class="recovery-copy">
+                        <h3>This stream stopped responding</h3>
+                        <p id="playback-recovery-text">Your playback position is saved. Switch to the backup player or reload without losing your place.</p>
+                    </div>
+                    <div class="recovery-actions">
+                        <button type="button" id="recovery-switch-player" class="primary" hidden>Switch to backup player</button>
+                        <button type="button" id="retry-player" class="secondary" hidden>Reload stream</button>
+                    </div>
                 </div>
                 <div class="player-info">
                     <p id="player-status" role="status"></p>
